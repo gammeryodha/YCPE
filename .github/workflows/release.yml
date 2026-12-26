@@ -1,0 +1,83 @@
+name: Release APK
+
+on:
+  workflow_run:
+    workflows: [ "Build Android APK" ]
+    types: [ completed ]
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    name: Publish APK to Releases
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'pull_request') ||
+      github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Download APK artifact and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          FALLBACK_RUN_NUMBER: ${{ github.run_number }}
+          FALLBACK_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          RUN_ID="$WORKFLOW_RUN_ID"
+          BUILD_NUM="${WORKFLOW_RUN_NUMBER:-$FALLBACK_RUN_NUMBER}"
+          TARGET_SHA="${WORKFLOW_HEAD_SHA:-$FALLBACK_SHA}"
+
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(gh run list \
+              --repo "$REPO" \
+              --workflow "build.yml" \
+              --status success \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId')"
+          fi
+
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "No successful Build Android APK run found."
+            exit 1
+          fi
+
+          echo "Downloading artifact YCPE-debug-apk from run $RUN_ID..."
+          mkdir -p dist
+          gh run download "$RUN_ID" \
+            --repo "$REPO" \
+            --name "YCPE-debug-apk" \
+            --dir dist
+
+          APK_FILES=(dist/*.apk)
+          if [ ! -e "${APK_FILES[0]}" ]; then
+            echo "No APK files found in downloaded artifact."
+            exit 1
+          fi
+
+          TAG="v1.0.${BUILD_NUM}"
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading/replacing APK asset..."
+            gh release upload "$TAG" "${APK_FILES[@]}" --repo "$REPO" --clobber
+          else
+            echo "Creating release $TAG for commit $TARGET_SHA..."
+            gh release create "$TAG" "${APK_FILES[@]}" \
+              --repo "$REPO" \
+              --target "$TARGET_SHA" \
+              --title "YCPE $TAG" \
+              --notes "Automated APK build from Build Android APK (run #$BUILD_NUM)." \
+              --generate-notes \
+              --latest
+          fi
