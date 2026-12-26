@@ -47,7 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BlockType
+import com.example.data.FoodType
 import com.example.data.GameSettings
+import com.example.ui.components.PixelFoodIcon
 import com.example.ui.components.VoxelBlockIcon
 import com.example.ui.components.YcpeBeveledButton
 import com.example.ui.components.YcpeButtonVariant
@@ -260,11 +262,13 @@ private fun SettingToggleRow(
 @Composable
 fun InventoryOverlay(
     onPickBlock: (BlockType) -> Unit,
+    onPickFood: (FoodType) -> Unit,
     onDismiss: () -> Unit
 ) {
     val placeableBlocks = remember {
         BlockType.entries.filter { it.placeable && it != BlockType.AIR }
     }
+    val foods = remember { FoodType.entries }
 
     Box(
         modifier = Modifier
@@ -291,7 +295,7 @@ fun InventoryOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "BLOCK INVENTORY",
+                        text = "BLOCK & ITEM INVENTORY",
                         color = YcpeTextPrimary,
                         fontFamily = PixelDisplayFamily,
                         fontWeight = FontWeight.Bold,
@@ -306,7 +310,7 @@ fun InventoryOverlay(
                     }
                 }
                 Text(
-                    text = "Tap any block to equip it in your active hotbar slot.",
+                    text = "Tap any block or food to equip it in your active hotbar slot.",
                     color = YcpeTextMuted,
                     fontFamily = CleanBodyFamily,
                     fontSize = 12.sp
@@ -343,6 +347,29 @@ fun InventoryOverlay(
                             )
                         }
                     }
+                    items(foods) { food ->
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(YcpeCardBg)
+                                .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
+                                .clickable { onPickFood(food) }
+                                .padding(horizontal = 6.dp, vertical = 10.dp)
+                                .testTag("inventory_food_${food.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PixelFoodIcon(foodType = food, iconSize = 32.dp)
+                            Text(
+                                text = food.displayName,
+                                color = YcpeTextPrimary,
+                                fontFamily = CleanBodyFamily,
+                                fontSize = 10.5.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -360,6 +387,14 @@ fun CommandsOverlay(
 ) {
     var input by remember { mutableStateOf("") }
     val presets = listOf(
+        "/summon pig",
+        "/summon cow",
+        "/summon sheep",
+        "/summon zombie",
+        "/summon creeper",
+        "/summon skeleton",
+        "/give tnt",
+        "/give glowstone",
         "/time set day",
         "/time set night",
         "/gamemode creative",

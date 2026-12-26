@@ -130,7 +130,10 @@ class VoxelWorld(
                         y == h && h <= waterLevel -> BlockType.SAND
                         y == h -> BlockType.GRASS
                         y >= h - 1 -> BlockType.DIRT
-                        y <= 2 && hash2(x + y * 13, z - y * 7) % 14 == 0 -> BlockType.EMERALD_ORE
+                        y <= 2 && hash2(x + y * 13, z - y * 7) % 19 == 0 -> BlockType.DIAMOND_ORE
+                        y <= 3 && hash2(x + y * 11, z + y * 5) % 14 == 0 -> BlockType.EMERALD_ORE
+                        y <= 4 && hash2(x * 7 + y, z * 3) % 10 == 0 -> BlockType.IRON_ORE
+                        y <= 5 && hash2(x * 5, z * 11 + y) % 8 == 0 -> BlockType.COAL_ORE
                         else -> BlockType.STONE
                     }
                     setBlock(x, y, z, b, false)
@@ -150,11 +153,12 @@ class VoxelWorld(
                 placeTree(tx, ground + 1, tz, 4 + (hash2(tx, tz) % 2))
             }
         }
-        // Starter stone/plank camp monument in front of spawn
+        // Starter stone/plank camp with Crafting Table & Glow Lantern in front of spawn
         for (dx in -1..1) {
             setBlock(dx, findSurfaceY(dx, 1) + 1, 1, BlockType.COBBLESTONE, false)
         }
         setBlock(-1, findSurfaceY(-1, 1) + 1, 1, BlockType.TORCH_BLOCK, false)
+        setBlock(0, findSurfaceY(0, 1) + 1, 1, BlockType.CRAFTING_TABLE, false)
         setBlock(1, findSurfaceY(1, 1) + 1, 1, BlockType.PLANKS, false)
     }
 
@@ -303,5 +307,27 @@ class VoxelWorld(
                 }
             }
         }
+    }
+
+    fun explodeAt(cx: Int, cy: Int, cz: Int, radius: Int = 2): List<Pair<BlockType, Triple<Int, Int, Int>>> {
+        val destroyed = mutableListOf<Pair<BlockType, Triple<Int, Int, Int>>>()
+        val rSq = radius * radius + 1
+        for (dx in -radius..radius) {
+            for (dy in -radius..radius) {
+                for (dz in -radius..radius) {
+                    if (dx * dx + dy * dy + dz * dz > rSq) continue
+                    val bx = cx + dx
+                    val by = cy + dy
+                    val bz = cz + dz
+                    val b = getBlock(bx, by, bz)
+                    if (b != BlockType.AIR && b != BlockType.BEDROCK && b != BlockType.WATER) {
+                        if (setBlock(bx, by, bz, BlockType.AIR)) {
+                            destroyed.add(b to Triple(bx, by, bz))
+                        }
+                    }
+                }
+            }
+        }
+        return destroyed
     }
 }

@@ -42,6 +42,26 @@ class SoundManager {
         playTone(startHz = 190f, endHz = 68f, durationMs = 160, volume = 0.30f, noisy = true)
     }
 
+    fun playMobHit() {
+        if (!enabled) return
+        playTone(startHz = 340f, endHz = 140f, durationMs = 85, volume = 0.25f, noisy = true)
+    }
+
+    fun playHiss() {
+        if (!enabled) return
+        playTone(startHz = 820f, endHz = 1100f, durationMs = 240, volume = 0.16f, noisy = true)
+    }
+
+    fun playExplosion() {
+        if (!enabled) return
+        playTone(startHz = 140f, endHz = 36f, durationMs = 340, volume = 0.35f, noisy = true)
+    }
+
+    fun playEat() {
+        if (!enabled) return
+        playTone(startHz = 280f, endHz = 460f, durationMs = 90, volume = 0.20f)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

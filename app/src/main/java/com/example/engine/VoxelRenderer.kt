@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import com.example.data.BlockType
+import com.example.data.FoodType
 import com.example.data.HotbarSlot
 import com.example.data.ToolType
 import com.example.ui.theme.NightSkyHorizon
@@ -21,8 +22,8 @@ import com.example.ui.theme.SunGlow
 import com.example.ui.theme.SunYellow
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class BlockParticle(
     val x: Float,
@@ -44,57 +45,54 @@ private class ProjectedFace(
     val depth: Float,
     val color: Color,
     val accent: Color,
-    val block: BlockType,
+    val block: BlockType?,
     val faceKind: Int, // 0=top, 1=side, 2=bottom
-    val isTargeted: Boolean
+    val isTargeted: Boolean,
+    val mobFaceTag: Int = 0 // 0=none, 1=pigFace, 2=cowFace, 3=sheepFace, 4=zombieFace, 5=creeperFace, 6=skeletonFace
 )
 
 /**
- * Real-time 3D perspective voxel renderer on Compose Canvas.
- * Draws culled cube faces with directional sunlight shading, sky, clouds, sun/moon,
- * targeted block wireframe, particles, and held-item viewmodel.
+ * Real-time 3D perspective voxel & articulated mob renderer on Compose Canvas.
+ * Features Minecraft-style neighbor Ambient Occlusion, Torch/Glowstone point lighting,
+ * 3D depth-sorted mobs, flying arrows, procedural block textures, and held-item viewmodel.
  */
 object VoxelRenderer {
 
-    private val facePool = ArrayList<ProjectedFace>(2048)
+    private val facePool = ArrayList<ProjectedFace>(3072)
 
-    // Pre-allocated unit cube face definitions (CCW winding outward)
-    // Top (+Y), Bottom (-Y), North (-Z), South (+Z), East (+X), West (-X)
     private val FACE_NORMALS = arrayOf(
-        intArrayOf(0, 1, 0),
-        intArrayOf(0, -1, 0),
-        intArrayOf(0, 0, -1),
-        intArrayOf(0, 0, 1),
-        intArrayOf(1, 0, 0),
-        intArrayOf(-1, 0, 0)
+        intArrayOf(0, 1, 0),   // Top
+        intArrayOf(0, -1, 0),  // Bottom
+        intArrayOf(0, 0, -1),  // North (-Z)
+        intArrayOf(0, 0, 1),   // South (+Z)
+        intArrayOf(1, 0, 0),   // East (+X)
+        intArrayOf(-1, 0, 0)   // West (-X)
     )
 
     private val FACE_VERTS = arrayOf(
-        // Top (+Y)
         floatArrayOf(0f, 1f, 0f, 1f, 1f, 0f, 1f, 1f, 1f, 0f, 1f, 1f),
-        // Bottom (-Y)
         floatArrayOf(0f, 0f, 1f, 1f, 0f, 1f, 1f, 0f, 0f, 0f, 0f, 0f),
-        // North (-Z)
         floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 0f),
-        // South (+Z)
         floatArrayOf(0f, 0f, 1f, 1f, 0f, 1f, 1f, 1f, 1f, 0f, 1f, 1f),
-        // East (+X)
         floatArrayOf(1f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 1f, 1f, 1f),
-        // West (-X)
         floatArrayOf(0f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f, 0f)
     )
 
     fun render(
         drawScope: DrawScope,
         world: VoxelWorld,
+        mobs: List<MobEntity>,
+        projectiles: List<MobProjectile>,
         camX: Float,
         camY: Float,
         camZ: Float,
         yaw: Float,
         pitch: Float,
         isDay: Boolean,
+        isInWater: Boolean,
         renderDistance: Int,
         targetedHit: RaycastHit?,
+        targetedMob: MobRaycastHit?,
         particles: List<BlockParticle>,
         heldSlot: HotbarSlot,
         swingProgress: Float,
@@ -105,7 +103,7 @@ object VoxelRenderer {
         val h = size.height
         if (w <= 1f || h <= 1f) return@with
 
-        // 1. Sky gradient + Sun/Moon + Blocky Clouds
+        // 1. Sky gradient + Sun/Moon + Clouds
         drawSky(w, h, yaw, pitch, isDay, cloudTime)
 
         val focal = (h * 0.92f).coerceAtLeast(240f)
@@ -117,7 +115,11 @@ object VoxelRenderer {
         val sinP = sin(pitch)
         val cosP = cos(pitch)
 
-        val fogColor = if (isDay) SkyHorizon else NightSkyHorizon
+        val fogColor = when {
+            isInWater -> Color(0xFF1D4E89)
+            isDay -> SkyHorizon
+            else -> NightSkyHorizon
+        }
         val maxDist = renderDistance.toFloat().coerceIn(7f, 18f)
         val maxDistSq = maxDist * maxDist
 
@@ -129,21 +131,29 @@ object VoxelRenderer {
         val minZ = (camZ - maxDist).toInt().coerceAtLeast(WORLD_MIN_Z)
         val maxZ = (camZ + maxDist).toInt().coerceAtMost(WORLD_MAX_Z)
 
-        // Transform helper: world -> camera space where +Z is forward!
-        // Forward vector is (-sinY * cosP, sinP, -cosY * cosP)
-        // Right vector is (cosY, 0, -sinY)
-        // Up vector is (sinY * sinP, cosP, cosY * sinP)
         val fx = -sinY * cosP
         val fy = sinP
         val fz = -cosY * cosP
-
         val rx = cosY
         val rz = -sinY
-
         val ux = sinY * sinP
         val uy = cosP
         val uz = cosY * sinP
 
+        // Collect nearby light sources (Glow Lantern, Glowstone) for warm dynamic illumination
+        val lightSources = ArrayList<Triple<Int, Int, Int>>(16)
+        for (lx in minX..maxX) {
+            for (lz in minZ..maxZ) {
+                for (ly in WORLD_MIN_Y..WORLD_MAX_Y) {
+                    val b = world.getBlock(lx, ly, lz)
+                    if (b.lightEmission > 0) {
+                        lightSources.add(Triple(lx, ly, lz))
+                    }
+                }
+            }
+        }
+
+        // 2. Project visible world blocks with Neighbor AO + Point Lighting
         for (bx in minX..maxX) {
             val dxC = (bx + 0.5f) - camX
             for (bz in minZ..maxZ) {
@@ -155,7 +165,8 @@ object VoxelRenderer {
                     val block = world.getBlock(bx, by, bz)
                     if (block == BlockType.AIR) continue
 
-                    val isTargeted = targetedHit != null &&
+                    val isTargeted = targetedMob == null &&
+                        targetedHit != null &&
                         targetedHit.blockX == bx &&
                         targetedHit.blockY == by &&
                         targetedHit.blockZ == bz
@@ -164,6 +175,19 @@ object VoxelRenderer {
                     val dotCenter = dxC * fx + dyC * fy + dzC * fz
                     if (dotCenter < -1.5f) continue
 
+                    // Dynamic point light boost from nearby torches/glowstone
+                    var torchBoost = 0f
+                    for (li in 0 until lightSources.size) {
+                        val ls = lightSources[li]
+                        val ddx = abs(ls.first - bx)
+                        val ddy = abs(ls.second - by)
+                        val ddz = abs(ls.third - bz)
+                        val manhattan = ddx + ddy + ddz
+                        if (manhattan <= 6) {
+                            torchBoost = maxOf(torchBoost, (6 - manhattan) / 6f * 0.55f)
+                        }
+                    }
+
                     for (f in 0..5) {
                         val n = FACE_NORMALS[f]
                         val nbX = bx + n[0]
@@ -171,12 +195,10 @@ object VoxelRenderer {
                         val nbZ = bz + n[2]
                         val neighbor = world.getBlock(nbX, nbY, nbZ)
 
-                        // Cull hidden internal faces
                         if (neighbor != BlockType.AIR && (!neighbor.isTransparent || neighbor == block)) {
                             continue
                         }
 
-                        // Backface cull relative to camera
                         val toFaceX = (bx + 0.5f + n[0] * 0.5f) - camX
                         val toFaceY = (by + 0.5f + n[1] * 0.5f) - camY
                         val toFaceZ = (bz + 0.5f + n[2] * 0.5f) - camZ
@@ -211,7 +233,6 @@ object VoxelRenderer {
                         if (allBehind) continue
                         if (zMin < 0.08f && depthSum < 0.8f) continue
 
-                        // Simple 2D screen bounds cull
                         val minSx = minOf(sx[0], sx[1], sx[2], sx[3])
                         val maxSx = maxOf(sx[0], sx[1], sx[2], sx[3])
                         val minSy = minOf(sy[0], sy[1], sy[2], sy[3])
@@ -219,20 +240,39 @@ object VoxelRenderer {
                         if (maxSx < -40f || minSx > w + 40f || maxSy < -40f || minSy > h + 40f) continue
 
                         val avgDepth = depthSum * 0.25f
-                        val shadeFactor = when (f) {
-                            0 -> if (isDay) 1.0f else 0.56f
-                            1 -> if (isDay) 0.52f else 0.28f
-                            2, 3 -> if (isDay) 0.80f else 0.44f
-                            else -> if (isDay) 0.68f else 0.36f
+
+                        // Neighbor Ambient Occlusion for realistic Minecraft depth
+                        var aoPenalty = 0f
+                        if (f == 0 && avgDepth < 14f) {
+                            var occ = 0
+                            if (world.getBlock(bx + 1, by + 1, bz).isSolid) occ++
+                            if (world.getBlock(bx - 1, by + 1, bz).isSolid) occ++
+                            if (world.getBlock(bx, by + 1, bz + 1).isSolid) occ++
+                            if (world.getBlock(bx, by + 1, bz - 1).isSolid) occ++
+                            aoPenalty = occ * 0.085f
+                        } else if (f >= 2 && avgDepth < 12f) {
+                            // Subtle overhang shadow under leaves/roofs
+                            if (world.getBlock(nbX, nbY + 1, nbZ).isSolid) aoPenalty += 0.11f
                         }
+
+                        val baseShade = when (f) {
+                            0 -> if (isDay) 1.0f else 0.46f
+                            1 -> if (isDay) 0.50f else 0.24f
+                            2, 3 -> if (isDay) 0.82f else 0.36f
+                            else -> if (isDay) 0.70f else 0.30f
+                        }
+                        val shadeFactor = (baseShade - aoPenalty + torchBoost).coerceIn(0.20f, 1.15f)
                         val baseColor = when (f) {
                             0 -> block.topColor
                             1 -> block.bottomColor
                             else -> block.sideColor
                         }
-                        val shaded = shadeColor(baseColor, shadeFactor)
+                        var shaded = shadeColor(baseColor, shadeFactor)
+                        if (torchBoost > 0.1f && !isDay) {
+                            shaded = lerp(shaded, Color(0xFFFFB74D), torchBoost * 0.32f)
+                        }
                         val fogT = ((avgDepth - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.72f)
-                        val finalColor = if (block == BlockType.TORCH_BLOCK) {
+                        val finalColor = if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE) {
                             baseColor
                         } else {
                             lerp(shaded, fogColor, fogT)
@@ -258,10 +298,32 @@ object VoxelRenderer {
             }
         }
 
-        // Painter's algorithm: farthest first
+        // 3. Project 3D Articulated Mobs into the same depth-sorted facePool!
+        for (mob in mobs) {
+            val mdx = mob.x - camX
+            val mdy = mob.y + 0.8f - camY
+            val mdz = mob.z - camZ
+            val distSq = mdx * mdx + mdz * mdz
+            if (distSq > maxDistSq) continue
+            if (mdx * fx + mdy * fy + mdz * fz < -1.2f) continue
+
+            val isTargetMob = targetedMob?.mobId == mob.id
+            projectMob3D(
+                mob = mob,
+                isTargeted = isTargetMob,
+                isDay = isDay,
+                camX = camX, camY = camY, camZ = camZ,
+                fx = fx, fy = fy, fz = fz,
+                rx = rx, rz = rz,
+                ux = ux, uy = uy, uz = uz,
+                focal = focal, cx = cx, cy = cy, w = w, h = h
+            )
+        }
+
+        // 4. Depth-sort blocks + mobs together (Painter's algorithm)
         facePool.sortByDescending { it.depth }
 
-        val softEdgeAlpha = if (isDay) 0.06f else 0.12f
+        val softEdgeAlpha = if (isDay) 0.055f else 0.11f
         for (i in 0 until facePool.size) {
             val face = facePool[i]
             reusedPath.reset()
@@ -273,26 +335,44 @@ object VoxelRenderer {
 
             drawPath(path = reusedPath, color = face.color)
 
-            // Rich multi-tone surface textures on visible faces
-            if (face.depth < 14.5f) {
+            if (face.block != null && face.depth < 14.5f) {
                 drawFaceDetails(face, reusedPath, cloudTime)
+            } else if (face.mobFaceTag != 0) {
+                drawMobFaceFeatures(face, reusedPath)
             }
 
             if (face.isTargeted) {
-                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.18f))
-                drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.85f), style = Stroke(width = 3.0f))
-                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.78f), style = Stroke(width = 1.4f))
-            } else if (face.depth < 8.5f && face.block != BlockType.WATER && face.block != BlockType.LEAVES) {
-                // Soft blended seam (much less harsh/blocky than dark cartoon outlines)
+                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.16f))
+                drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.80f), style = Stroke(width = 2.6f))
+                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.78f), style = Stroke(width = 1.2f))
+            } else if (face.block != null && face.depth < 8.5f && face.block != BlockType.WATER && face.block != BlockType.LEAVES) {
                 drawPath(
                     path = reusedPath,
-                    color = lerp(face.color, Color.Black, 0.25f).copy(alpha = softEdgeAlpha * 1.5f),
-                    style = Stroke(width = 0.7f)
+                    color = lerp(face.color, Color.Black, 0.25f).copy(alpha = softEdgeAlpha * 1.4f),
+                    style = Stroke(width = 0.65f)
                 )
             }
         }
 
-        // 2. Break / place particles
+        // 5. Flying Skeleton Arrows
+        for (p in projectiles) {
+            val wx = p.x - camX
+            val wy = p.y - camY
+            val wz = p.z - camZ
+            val cz = wx * fx + wy * fy + wz * fz
+            if (cz > 0.25f) {
+                val vx = wx * rx + wz * rz
+                val vy = wx * ux + wy * uy + wz * uz
+                val sc = focal / cz
+                val px = cx + vx * sc
+                val py = cy - vy * sc
+                val len = (0.35f * sc).coerceIn(8f, 34f)
+                drawLine(Color(0xFF8A5E35), Offset(px - len * 0.4f, py), Offset(px + len * 0.4f, py), strokeWidth = 4f)
+                drawRect(Color(0xFFDADEE2), Offset(px + len * 0.3f, py - 3f), Size(6f, 6f))
+            }
+        }
+
+        // 6. Break / combat / explosion particles
         for (p in particles) {
             val wx = p.x - camX
             val wy = p.y - camY
@@ -313,8 +393,274 @@ object VoxelRenderer {
             }
         }
 
-        // 3. Held block / tool viewmodel in bottom-right
+        // 7. Underwater realistic blue tint & caustic shimmer
+        if (isInWater) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    listOf(Color(0x55185496), Color(0x77103B70))
+                ),
+                size = Size(w, h)
+            )
+        }
+
+        // 8. Held block / tool / food viewmodel
         drawHeldItem(w, h, heldSlot, swingProgress, walkBob)
+    }
+
+    /**
+     * Projects an articulated 3D voxel mob (head, torso, 4 legs or arms) into facePool.
+     */
+    private fun projectMob3D(
+        mob: MobEntity,
+        isTargeted: Boolean,
+        isDay: Boolean,
+        camX: Float, camY: Float, camZ: Float,
+        fx: Float, fy: Float, fz: Float,
+        rx: Float, rz: Float,
+        ux: Float, uy: Float, uz: Float,
+        focal: Float, cx: Float, cy: Float, w: Float, h: Float
+    ) {
+        val hurt = mob.hurtTimer > 0f
+        val creeperFlash = mob.kind == MobKind.CREEPER && mob.fuseTimer > 0f && ((mob.fuseTimer * 10f).toInt() % 2 == 0)
+        val swell = if (mob.kind == MobKind.CREEPER) 1f + (mob.fuseTimer / 1.35f) * 0.22f else 1f
+
+        val legSwing = sin(mob.walkPhase) * 0.22f
+        val light = if (isDay) 1.0f else 0.52f
+
+        fun tint(c: Color): Color {
+            val base = shadeColor(c, light)
+            return when {
+                creeperFlash -> Color.White
+                hurt -> lerp(base, Color(0xFFFF2E2E), 0.55f)
+                else -> base
+            }
+        }
+
+        val sinM = sin(mob.yaw)
+        val cosM = cos(mob.yaw)
+
+        fun addBox(
+            lx0: Float, ly0: Float, lz0: Float,
+            lx1: Float, ly1: Float, lz1: Float,
+            color: Color,
+            frontFaceTag: Int = 0
+        ) {
+            // Local coordinates rotated around mob.yaw (forward = (0,0,-1) when yaw=0)
+            val cornersX = FloatArray(8)
+            val cornersY = FloatArray(8)
+            val cornersZ = FloatArray(8)
+
+            val xs = floatArrayOf(lx0 * swell, lx1 * swell)
+            val ys = floatArrayOf(ly0 * swell, ly1 * swell)
+            val zs = floatArrayOf(lz0 * swell, lz1 * swell)
+
+            var idx = 0
+            for (yi in 0..1) {
+                for (zi in 0..1) {
+                    for (xi in 0..1) {
+                        val lx = xs[xi]
+                        val lz = zs[zi]
+                        cornersX[idx] = mob.x + (lx * cosM + lz * sinM)
+                        cornersY[idx] = mob.y + ys[yi]
+                        cornersZ[idx] = mob.z + (-lx * sinM + lz * cosM)
+                        idx++
+                    }
+                }
+            }
+
+            // 6 box faces indexed into the 8 corners:
+            // 0:Top(+Y), 1:Bottom(-Y), 2:Front(-Z local), 3:Back(+Z local), 4:Right(+X), 5:Left(-X)
+            val boxFaces = arrayOf(
+                intArrayOf(4, 5, 7, 6), // Top
+                intArrayOf(2, 3, 1, 0), // Bottom
+                intArrayOf(1, 0, 4, 5), // Front (-Z)
+                intArrayOf(2, 3, 7, 6), // Back (+Z)
+                intArrayOf(3, 1, 5, 7), // Right (+X)
+                intArrayOf(0, 2, 6, 4)  // Left (-X)
+            )
+            val faceShades = floatArrayOf(1.0f, 0.55f, 0.92f, 0.72f, 0.80f, 0.68f)
+
+            for (f in 0..5) {
+                val fi = boxFaces[f]
+                val sx = FloatArray(4)
+                val sy = FloatArray(4)
+                var depthSum = 0f
+                var behind = false
+
+                for (v in 0..3) {
+                    val ci = fi[v]
+                    val wx = cornersX[ci] - camX
+                    val wy = cornersY[ci] - camY
+                    val wz = cornersZ[ci] - camZ
+                    val cz = wx * fx + wy * fy + wz * fz
+                    if (cz < 0.18f) {
+                        behind = true
+                        break
+                    }
+                    val vx = wx * rx + wz * rz
+                    val vy = wx * ux + wy * uy + wz * uz
+                    val sc = focal / cz
+                    sx[v] = cx + vx * sc
+                    sy[v] = cy - vy * sc
+                    depthSum += cz
+                }
+                if (behind) continue
+
+                val minSx = minOf(sx[0], sx[1], sx[2], sx[3])
+                val maxSx = maxOf(sx[0], sx[1], sx[2], sx[3])
+                val minSy = minOf(sy[0], sy[1], sy[2], sy[3])
+                val maxSy = maxOf(sy[0], sy[1], sy[2], sy[3])
+                if (maxSx < -20f || minSx > w + 20f || maxSy < -20f || minSy > h + 20f) continue
+
+                facePool.add(
+                    ProjectedFace(
+                        x0 = sx[0], y0 = sy[0],
+                        x1 = sx[1], y1 = sy[1],
+                        x2 = sx[2], y2 = sy[2],
+                        x3 = sx[3], y3 = sy[3],
+                        depth = depthSum * 0.25f,
+                        color = shadeColor(tint(color), faceShades[f]),
+                        accent = Color.Black,
+                        block = null,
+                        faceKind = if (f == 0) 0 else 1,
+                        isTargeted = isTargeted,
+                        mobFaceTag = if (f == 2) frontFaceTag else 0
+                    )
+                )
+            }
+        }
+
+        when (mob.kind) {
+            MobKind.PIG -> {
+                val pink = Color(0xFFF19CA9)
+                val snout = Color(0xFFF5B6C0)
+                // 4 legs
+                addBox(-0.22f, 0f, -0.34f + legSwing, -0.06f, 0.34f, -0.18f + legSwing, pink)
+                addBox(0.06f, 0f, -0.34f - legSwing, 0.22f, 0.34f, -0.18f - legSwing, pink)
+                addBox(-0.22f, 0f, 0.16f - legSwing, -0.06f, 0.34f, 0.32f - legSwing, pink)
+                addBox(0.06f, 0f, 0.16f + legSwing, 0.22f, 0.34f, 0.32f + legSwing, pink)
+                // Body
+                addBox(-0.26f, 0.34f, -0.38f, 0.26f, 0.78f, 0.38f, pink)
+                // Head + Snout
+                addBox(-0.22f, 0.44f, -0.68f, 0.22f, 0.88f, -0.28f, pink, frontFaceTag = 1)
+                addBox(-0.11f, 0.50f, -0.76f, 0.11f, 0.64f, -0.68f, snout)
+            }
+            MobKind.COW -> {
+                val brown = Color(0xFF5A3E2B)
+                val spot = Color(0xFFE7E4DC)
+                val horn = Color(0xFFBEB7AA)
+                // 4 legs
+                addBox(-0.26f, 0f, -0.40f + legSwing, -0.08f, 0.48f, -0.22f + legSwing, brown)
+                addBox(0.08f, 0f, -0.40f - legSwing, 0.26f, 0.48f, -0.22f - legSwing, brown)
+                addBox(-0.26f, 0f, 0.22f - legSwing, -0.08f, 0.48f, 0.40f - legSwing, spot)
+                addBox(0.08f, 0f, 0.22f + legSwing, 0.26f, 0.48f, 0.40f + legSwing, brown)
+                // Body + white patch
+                addBox(-0.30f, 0.48f, -0.46f, 0.30f, 1.04f, 0.46f, brown)
+                addBox(-0.31f, 0.62f, -0.10f, 0.31f, 0.96f, 0.28f, spot)
+                // Head + Horns
+                addBox(-0.22f, 0.72f, -0.78f, 0.22f, 1.18f, -0.38f, brown, frontFaceTag = 2)
+                addBox(-0.28f, 1.10f, -0.60f, -0.22f, 1.24f, -0.52f, horn)
+                addBox(0.22f, 1.10f, -0.60f, 0.28f, 1.24f, -0.52f, horn)
+            }
+            MobKind.SHEEP -> {
+                val wool = Color(0xFFF0EFEA)
+                val skin = Color(0xFFDAB69C)
+                // 4 legs
+                addBox(-0.20f, 0f, -0.32f + legSwing, -0.06f, 0.44f, -0.18f + legSwing, skin)
+                addBox(0.06f, 0f, -0.32f - legSwing, 0.20f, 0.44f, -0.18f - legSwing, skin)
+                addBox(-0.20f, 0f, 0.18f - legSwing, -0.06f, 0.44f, 0.32f - legSwing, skin)
+                addBox(0.06f, 0f, 0.18f + legSwing, 0.20f, 0.44f, 0.32f + legSwing, skin)
+                // Fluffy wool body
+                addBox(-0.30f, 0.44f, -0.42f, 0.30f, 1.00f, 0.42f, wool)
+                // Head
+                addBox(-0.18f, 0.66f, -0.70f, 0.18f, 1.02f, -0.34f, skin, frontFaceTag = 3)
+            }
+            MobKind.ZOMBIE -> {
+                val skin = Color(0xFF538E43)
+                val shirt = Color(0xFF289094)
+                val pants = Color(0xFF333982)
+                // Legs
+                addBox(-0.20f, 0f, -0.10f + legSwing, -0.02f, 0.68f, 0.10f + legSwing, pants)
+                addBox(0.02f, 0f, -0.10f - legSwing, 0.20f, 0.68f, 0.10f - legSwing, pants)
+                // Torso
+                addBox(-0.22f, 0.68f, -0.12f, 0.22f, 1.32f, 0.12f, shirt)
+                // Outstretched Zombie Arms
+                addBox(-0.38f, 1.10f, -0.58f, -0.22f, 1.30f, 0.06f, skin)
+                addBox(0.22f, 1.10f, -0.58f, 0.38f, 1.30f, 0.06f, skin)
+                // Head
+                addBox(-0.22f, 1.32f, -0.22f, 0.22f, 1.76f, 0.22f, skin, frontFaceTag = 4)
+            }
+            MobKind.CREEPER -> {
+                val green = Color(0xFF4BB543)
+                val darkGreen = Color(0xFF368D30)
+                // 4 iconic short creeper feet
+                addBox(-0.22f, 0f, -0.28f + legSwing, -0.04f, 0.34f, -0.08f + legSwing, darkGreen)
+                addBox(0.04f, 0f, -0.28f - legSwing, 0.22f, 0.34f, -0.08f - legSwing, darkGreen)
+                addBox(-0.22f, 0f, 0.08f - legSwing, -0.04f, 0.34f, 0.28f - legSwing, darkGreen)
+                addBox(0.04f, 0f, 0.08f + legSwing, 0.22f, 0.34f, 0.28f + legSwing, darkGreen)
+                // Tall torso
+                addBox(-0.20f, 0.34f, -0.14f, 0.20f, 1.12f, 0.14f, green)
+                // Iconic Creeper Head
+                addBox(-0.23f, 1.12f, -0.23f, 0.23f, 1.58f, 0.23f, green, frontFaceTag = 5)
+            }
+            MobKind.SKELETON -> {
+                val bone = Color(0xFFDADEE2)
+                val bowWood = Color(0xFF6B4728)
+                // Thin bony legs
+                addBox(-0.16f, 0f, -0.07f + legSwing, -0.04f, 0.68f, 0.07f + legSwing, bone)
+                addBox(0.04f, 0f, -0.07f - legSwing, 0.16f, 0.68f, 0.07f - legSwing, bone)
+                // Ribcage torso
+                addBox(-0.20f, 0.68f, -0.10f, 0.20f, 1.32f, 0.10f, bone)
+                // Bony arms + Bow
+                addBox(-0.32f, 1.10f, -0.52f, -0.20f, 1.24f, 0.04f, bone)
+                addBox(0.20f, 1.10f, -0.52f, 0.32f, 1.24f, 0.04f, bone)
+                addBox(0.22f, 0.90f, -0.62f, 0.30f, 1.44f, -0.54f, bowWood)
+                // Skull
+                addBox(-0.22f, 1.32f, -0.22f, 0.22f, 1.76f, 0.22f, bone, frontFaceTag = 6)
+            }
+        }
+    }
+
+    private fun DrawScope.drawMobFaceFeatures(face: ProjectedFace, path: Path) {
+        when (face.mobFaceTag) {
+            1 -> { // Pig eyes
+                drawQuadSub(path, face, 0.14f, 0.56f, 0.30f, 0.72f, Color.White)
+                drawQuadSub(path, face, 0.14f, 0.56f, 0.22f, 0.70f, Color.Black)
+                drawQuadSub(path, face, 0.70f, 0.56f, 0.86f, 0.72f, Color.White)
+                drawQuadSub(path, face, 0.78f, 0.56f, 0.86f, 0.70f, Color.Black)
+            }
+            2 -> { // Cow eyes + muzzle
+                drawQuadSub(path, face, 0.14f, 0.58f, 0.28f, 0.72f, Color(0xFF1A1A1A))
+                drawQuadSub(path, face, 0.72f, 0.58f, 0.86f, 0.72f, Color(0xFF1A1A1A))
+                drawQuadSub(path, face, 0.20f, 0.10f, 0.80f, 0.40f, Color(0xFFD9AEB4))
+            }
+            3 -> { // Sheep eyes + wool tuft
+                drawQuadSub(path, face, 0.12f, 0.76f, 0.88f, 0.96f, Color(0xFFF2F2EC))
+                drawQuadSub(path, face, 0.16f, 0.48f, 0.30f, 0.62f, Color.White)
+                drawQuadSub(path, face, 0.20f, 0.50f, 0.28f, 0.60f, Color.Black)
+                drawQuadSub(path, face, 0.70f, 0.48f, 0.84f, 0.62f, Color.White)
+                drawQuadSub(path, face, 0.72f, 0.50f, 0.80f, 0.60f, Color.Black)
+            }
+            4 -> { // Zombie hollow dark eyes
+                drawQuadSub(path, face, 0.18f, 0.50f, 0.36f, 0.64f, Color(0xFF172617))
+                drawQuadSub(path, face, 0.64f, 0.50f, 0.82f, 0.64f, Color(0xFF172617))
+            }
+            5 -> { // Iconic Creeper sad face
+                val black = Color(0xFF111911)
+                drawQuadSub(path, face, 0.16f, 0.58f, 0.38f, 0.78f, black)
+                drawQuadSub(path, face, 0.62f, 0.58f, 0.84f, 0.78f, black)
+                drawQuadSub(path, face, 0.38f, 0.40f, 0.62f, 0.58f, black)
+                drawQuadSub(path, face, 0.28f, 0.18f, 0.72f, 0.42f, black)
+                drawQuadSub(path, face, 0.40f, 0.16f, 0.60f, 0.28f, face.color)
+            }
+            6 -> { // Skeleton skull sockets + jaw
+                val dark = Color(0xFF1B1E22)
+                drawQuadSub(path, face, 0.18f, 0.50f, 0.38f, 0.68f, dark)
+                drawQuadSub(path, face, 0.62f, 0.50f, 0.82f, 0.68f, dark)
+                drawQuadSub(path, face, 0.42f, 0.36f, 0.58f, 0.46f, Color(0xFF555B61))
+                drawQuadSub(path, face, 0.22f, 0.14f, 0.78f, 0.26f, dark)
+            }
+        }
     }
 
     private fun DrawScope.drawSky(
@@ -334,8 +680,6 @@ object VoxelRenderer {
         )
 
         val horizonY = h * 0.54f + sin(pitch) * h * 0.6f
-
-        // Square Sun or Moon drifting smoothly across yaw
         val sunAngleOffset = ((yaw % (Math.PI.toFloat() * 2f)) + Math.PI.toFloat() * 2f) % (Math.PI.toFloat() * 2f)
         val sunX = w * 0.78f + sin(sunAngleOffset) * w * 0.35f
         val sunY = (horizonY - h * 0.34f).coerceIn(h * 0.04f, h * 0.45f)
@@ -358,8 +702,7 @@ object VoxelRenderer {
                 size = Size(sunSize * 0.7f, sunSize * 0.7f)
             )
         } else {
-            // Stars
-            for (i in 0..24) {
+            for (i in 0..28) {
                 val sx = ((i * 97f + yaw * 140f) % w + w) % w
                 val sy = ((i * 53f) % (horizonY.coerceAtLeast(100f)))
                 drawRect(
@@ -375,7 +718,6 @@ object VoxelRenderer {
             )
         }
 
-        // Blocky white pixel clouds
         val cloudColor = if (isDay) Color.White.copy(alpha = 0.82f) else Color(0xFF394769).copy(alpha = 0.55f)
         val cloudShadow = if (isDay) Color(0xFFCFE4FA).copy(alpha = 0.75f) else Color(0xFF25304A).copy(alpha = 0.5f)
         for (i in 0..5) {
@@ -390,15 +732,15 @@ object VoxelRenderer {
     }
 
     private fun DrawScope.drawFaceDetails(face: ProjectedFace, path: Path, time: Float) {
+        val block = face.block ?: return
         val lightTone = lerp(face.color, Color.White, 0.14f)
         val darkTone = lerp(face.color, Color.Black, 0.16f)
         val deepTone = lerp(face.color, Color.Black, 0.26f)
         val near = face.depth < 9.5f
 
-        when (face.block) {
+        when (block) {
             BlockType.GRASS -> {
                 if (face.faceKind == 0) {
-                    // Soft mottled meadow grass tufts & sunlit blades
                     drawQuadSub(path, face, 0.08f, 0.10f, 0.42f, 0.36f, lightTone.copy(alpha = 0.55f))
                     drawQuadSub(path, face, 0.56f, 0.18f, 0.88f, 0.48f, darkTone.copy(alpha = 0.50f))
                     drawQuadSub(path, face, 0.18f, 0.58f, 0.54f, 0.86f, darkTone.copy(alpha = 0.42f))
@@ -408,14 +750,11 @@ object VoxelRenderer {
                         drawQuadSub(path, face, 0.12f, 0.72f, 0.22f, 0.80f, Color(0xFF4C9B2E).copy(alpha = 0.55f))
                     }
                 } else if (face.faceKind == 1) {
-                    // Organic ragged grass overhang blades dipping into rich layered soil
                     drawQuadSub(path, face, 0.0f, 0.76f, 1.0f, 1.0f, face.accent)
                     drawQuadSub(path, face, 0.06f, 0.66f, 0.24f, 0.78f, face.accent)
                     drawQuadSub(path, face, 0.36f, 0.62f, 0.58f, 0.78f, face.accent)
                     drawQuadSub(path, face, 0.72f, 0.68f, 0.90f, 0.78f, face.accent)
-                    // Top rim highlight along grass blade ridge
                     drawLineSub(face, 0.0f, 0.96f, 1.0f, 0.96f, Color(0xFF95E663).copy(alpha = 0.55f), 2.0f)
-                    // Soil loam pebbles & subtle bottom ambient shadow
                     drawQuadSub(path, face, 0.14f, 0.32f, 0.34f, 0.48f, darkTone.copy(alpha = 0.55f))
                     drawQuadSub(path, face, 0.58f, 0.22f, 0.80f, 0.38f, lightTone.copy(alpha = 0.38f))
                     drawQuadSub(path, face, 0.0f, 0.0f, 1.0f, 0.18f, deepTone.copy(alpha = 0.35f))
@@ -426,23 +765,17 @@ object VoxelRenderer {
                 drawQuadSub(path, face, 0.58f, 0.12f, 0.86f, 0.32f, lightTone.copy(alpha = 0.42f))
                 drawQuadSub(path, face, 0.42f, 0.52f, 0.68f, 0.72f, darkTone.copy(alpha = 0.48f))
                 drawQuadSub(path, face, 0.12f, 0.68f, 0.34f, 0.86f, lightTone.copy(alpha = 0.35f))
-                if (near) {
-                    drawQuadSub(path, face, 0.72f, 0.60f, 0.84f, 0.72f, Color(0xFF8C857E).copy(alpha = 0.45f))
-                }
             }
             BlockType.STONE -> {
-                // Smooth stratified rock strata & subtle mineral grain
                 drawQuadSub(path, face, 0.0f, 0.62f, 1.0f, 0.84f, lightTone.copy(alpha = 0.26f))
                 drawQuadSub(path, face, 0.0f, 0.20f, 1.0f, 0.42f, darkTone.copy(alpha = 0.28f))
                 drawQuadSub(path, face, 0.14f, 0.44f, 0.44f, 0.56f, lightTone.copy(alpha = 0.32f))
-                drawQuadSub(path, face, 0.56f, 0.08f, 0.84f, 0.18f, deepTone.copy(alpha = 0.32f))
                 if (near) {
                     drawLineSub(face, 0.18f, 0.72f, 0.54f, 0.66f, deepTone.copy(alpha = 0.35f), 1.4f)
                     drawLineSub(face, 0.52f, 0.30f, 0.88f, 0.22f, deepTone.copy(alpha = 0.30f), 1.4f)
                 }
             }
             BlockType.COBBLESTONE -> {
-                // Rounded interlocking cobbles with mortar shadows
                 val m = deepTone.copy(alpha = 0.55f)
                 drawQuadSub(path, face, 0.04f, 0.54f, 0.44f, 0.94f, lightTone.copy(alpha = 0.45f))
                 drawQuadSub(path, face, 0.50f, 0.56f, 0.96f, 0.92f, darkTone.copy(alpha = 0.35f))
@@ -454,12 +787,10 @@ object VoxelRenderer {
             }
             BlockType.WOOD_LOG -> {
                 if (face.faceKind == 0 || face.faceKind == 2) {
-                    // Concentric oak growth rings
                     drawQuadSub(path, face, 0.14f, 0.14f, 0.86f, 0.86f, Color(0xFFB88E58).copy(alpha = 0.72f))
                     drawQuadSub(path, face, 0.28f, 0.28f, 0.72f, 0.72f, Color(0xFF916A3F).copy(alpha = 0.62f))
                     drawQuadSub(path, face, 0.42f, 0.42f, 0.58f, 0.58f, Color(0xFF6B4B2B).copy(alpha = 0.65f))
                 } else {
-                    // Rich vertical bark furrows
                     drawLineSub(face, 0.16f, 0f, 0.16f, 1f, face.accent.copy(alpha = 0.68f), 2.2f)
                     drawLineSub(face, 0.38f, 0.08f, 0.38f, 0.92f, lightTone.copy(alpha = 0.30f), 1.8f)
                     drawLineSub(face, 0.60f, 0f, 0.60f, 1f, face.accent.copy(alpha = 0.72f), 2.0f)
@@ -467,32 +798,24 @@ object VoxelRenderer {
                 }
             }
             BlockType.PLANKS -> {
-                // Smooth horizontal timber boards with subtle wood grain
                 drawQuadSub(path, face, 0f, 0.76f, 1f, 0.98f, lightTone.copy(alpha = 0.32f))
                 drawQuadSub(path, face, 0f, 0.26f, 1f, 0.48f, darkTone.copy(alpha = 0.22f))
                 drawLineSub(face, 0f, 0.25f, 1f, 0.25f, deepTone.copy(alpha = 0.48f), 1.4f)
                 drawLineSub(face, 0f, 0.50f, 1f, 0.50f, deepTone.copy(alpha = 0.48f), 1.4f)
                 drawLineSub(face, 0f, 0.75f, 1f, 0.75f, deepTone.copy(alpha = 0.48f), 1.4f)
-                if (near) {
-                    drawLineSub(face, 0.32f, 0.25f, 0.32f, 0.50f, deepTone.copy(alpha = 0.38f), 1.2f)
-                    drawLineSub(face, 0.68f, 0.50f, 0.68f, 0.75f, deepTone.copy(alpha = 0.38f), 1.2f)
-                }
             }
             BlockType.LEAVES -> {
-                // Soft dappled sunlit foliage clusters
                 drawQuadSub(path, face, 0.08f, 0.12f, 0.40f, 0.44f, Color(0xFF285F1B).copy(alpha = 0.52f))
                 drawQuadSub(path, face, 0.48f, 0.06f, 0.86f, 0.38f, Color(0xFF69C445).copy(alpha = 0.45f))
                 drawQuadSub(path, face, 0.22f, 0.52f, 0.58f, 0.88f, Color(0xFF68C242).copy(alpha = 0.40f))
                 drawQuadSub(path, face, 0.64f, 0.58f, 0.92f, 0.88f, Color(0xFF235217).copy(alpha = 0.48f))
             }
             BlockType.SAND -> {
-                // Soft wind-rippled desert sand waves
                 drawLineSub(face, 0.06f, 0.72f, 0.94f, 0.66f, lightTone.copy(alpha = 0.55f), 2.2f)
                 drawLineSub(face, 0.08f, 0.42f, 0.92f, 0.36f, darkTone.copy(alpha = 0.32f), 2.2f)
                 drawLineSub(face, 0.12f, 0.16f, 0.88f, 0.20f, lightTone.copy(alpha = 0.45f), 1.8f)
             }
             BlockType.WATER -> {
-                // Shimmering animated wave crests
                 val shift = (sin(time * 2.2f) * 0.08f)
                 drawLineSub(face, (0.10f + shift).coerceIn(0f, 1f), 0.72f, (0.55f + shift).coerceIn(0f, 1f), 0.68f, Color.White.copy(alpha = 0.42f), 2.2f)
                 drawLineSub(face, (0.38f - shift).coerceIn(0f, 1f), 0.34f, (0.86f - shift).coerceIn(0f, 1f), 0.30f, Color.White.copy(alpha = 0.35f), 1.8f)
@@ -503,10 +826,8 @@ object VoxelRenderer {
                 drawLineSub(face, 0.04f, 0.04f, 0.04f, 0.96f, face.accent, 2.0f)
                 drawLineSub(face, 0.96f, 0.04f, 0.96f, 0.96f, face.accent, 2.0f)
                 drawLineSub(face, 0.18f, 0.20f, 0.42f, 0.48f, Color.White.copy(alpha = 0.65f), 2.4f)
-                drawLineSub(face, 0.60f, 0.54f, 0.78f, 0.76f, Color.White.copy(alpha = 0.55f), 2.0f)
             }
             BlockType.BRICK -> {
-                // Running-bond terracotta masonry with tonal variation
                 drawQuadSub(path, face, 0.04f, 0.54f, 0.46f, 0.94f, lightTone.copy(alpha = 0.32f))
                 drawQuadSub(path, face, 0.54f, 0.06f, 0.96f, 0.46f, darkTone.copy(alpha = 0.28f))
                 val mortar = face.accent.copy(alpha = 0.78f)
@@ -515,29 +836,59 @@ object VoxelRenderer {
                 drawLineSub(face, 0.25f, 0f, 0.25f, 0.50f, mortar, 1.8f)
                 drawLineSub(face, 0.75f, 0f, 0.75f, 0.50f, mortar, 1.8f)
             }
-            BlockType.EMERALD_ORE -> {
-                // Faceted glowing emerald veins embedded in textured stone
+            BlockType.EMERALD_ORE, BlockType.COAL_ORE, BlockType.IRON_ORE, BlockType.DIAMOND_ORE -> {
                 drawQuadSub(path, face, 0f, 0.40f, 1f, 0.65f, darkTone.copy(alpha = 0.22f))
-                drawQuadSub(path, face, 0.18f, 0.22f, 0.38f, 0.44f, face.accent)
-                drawQuadSub(path, face, 0.22f, 0.32f, 0.32f, 0.40f, Color(0xFFB9FFD3))
-                drawQuadSub(path, face, 0.58f, 0.52f, 0.80f, 0.74f, face.accent)
-                drawQuadSub(path, face, 0.62f, 0.62f, 0.72f, 0.70f, Color(0xFFB9FFD3))
-                drawQuadSub(path, face, 0.30f, 0.68f, 0.48f, 0.84f, face.accent)
+                drawQuadSub(path, face, 0.18f, 0.22f, 0.38f, 0.42f, face.accent)
+                drawQuadSub(path, face, 0.58f, 0.54f, 0.80f, 0.74f, face.accent)
+                drawQuadSub(path, face, 0.28f, 0.68f, 0.46f, 0.84f, face.accent)
+                if (block == BlockType.DIAMOND_ORE || block == BlockType.EMERALD_ORE) {
+                    drawQuadSub(path, face, 0.62f, 0.62f, 0.72f, 0.70f, Color.White.copy(alpha = 0.75f))
+                }
+            }
+            BlockType.CRAFTING_TABLE -> {
+                if (face.faceKind == 0) {
+                    // Iconic 3x3 crafting grid on top
+                    drawQuadSub(path, face, 0.12f, 0.12f, 0.88f, 0.88f, Color(0xFFA87743))
+                    drawLineSub(face, 0.38f, 0.12f, 0.38f, 0.88f, face.accent, 2.0f)
+                    drawLineSub(face, 0.62f, 0.12f, 0.62f, 0.88f, face.accent, 2.0f)
+                    drawLineSub(face, 0.12f, 0.38f, 0.88f, 0.38f, face.accent, 2.0f)
+                    drawLineSub(face, 0.12f, 0.62f, 0.88f, 0.62f, face.accent, 2.0f)
+                } else {
+                    // Saw/hammer side tool silhouette
+                    drawLineSub(face, 0.1f, 0.85f, 0.9f, 0.85f, face.accent, 2.2f)
+                    drawQuadSub(path, face, 0.22f, 0.24f, 0.36f, 0.66f, Color(0xFF474C52))
+                    drawQuadSub(path, face, 0.56f, 0.28f, 0.76f, 0.66f, Color(0xFFB3B8BE))
+                }
+            }
+            BlockType.TNT -> {
+                if (face.faceKind == 1) {
+                    // Iconic white TNT band + dark vertical stripes
+                    drawQuadSub(path, face, 0f, 0.32f, 1f, 0.68f, face.accent)
+                    drawLineSub(face, 0.20f, 0.42f, 0.36f, 0.42f, Color.Black, 2.2f)
+                    drawLineSub(face, 0.28f, 0.42f, 0.28f, 0.58f, Color.Black, 2.2f)
+                    drawLineSub(face, 0.46f, 0.42f, 0.56f, 0.58f, Color.Black, 2.2f)
+                    drawLineSub(face, 0.66f, 0.42f, 0.82f, 0.42f, Color.Black, 2.2f)
+                    drawLineSub(face, 0.74f, 0.42f, 0.74f, 0.58f, Color.Black, 2.2f)
+                } else {
+                    drawQuadSub(path, face, 0.15f, 0.15f, 0.85f, 0.85f, Color(0xFF9C291E))
+                    drawQuadSub(path, face, 0.44f, 0.44f, 0.56f, 0.56f, Color(0xFF2B2B2B))
+                }
+            }
+            BlockType.GLOWSTONE -> {
+                drawQuadSub(path, face, 0.08f, 0.12f, 0.44f, 0.48f, face.accent)
+                drawQuadSub(path, face, 0.52f, 0.48f, 0.88f, 0.84f, face.accent)
+                drawLineSub(face, 0f, 0.50f, 1f, 0.50f, Color(0xFF9E6E1E).copy(alpha = 0.65f), 2.0f)
+                drawLineSub(face, 0.50f, 0f, 0.50f, 1f, Color(0xFF9E6E1E).copy(alpha = 0.65f), 2.0f)
             }
             BlockType.GOLD_BLOCK -> {
                 drawQuadSub(path, face, 0.10f, 0.10f, 0.90f, 0.90f, lightTone.copy(alpha = 0.38f))
                 drawLineSub(face, 0.18f, 0.82f, 0.82f, 0.18f, Color.White.copy(alpha = 0.48f), 2.4f)
-                drawLineSub(face, 0.08f, 0.08f, 0.92f, 0.08f, face.accent, 2.0f)
-                drawLineSub(face, 0.08f, 0.92f, 0.92f, 0.92f, Color(0xFFFFF59D), 2.0f)
             }
             BlockType.TORCH_BLOCK -> {
-                // Warm framed lantern with glowing amber heart
                 drawQuadSub(path, face, 0.10f, 0.10f, 0.90f, 0.90f, Color(0xFFFFD54F))
                 drawQuadSub(path, face, 0.24f, 0.24f, 0.76f, 0.76f, Color(0xFFFFF9C4))
                 drawLineSub(face, 0.06f, 0.06f, 0.94f, 0.06f, face.accent, 2.2f)
                 drawLineSub(face, 0.06f, 0.94f, 0.94f, 0.94f, face.accent, 2.2f)
-                drawLineSub(face, 0.06f, 0.06f, 0.06f, 0.94f, face.accent, 2.2f)
-                drawLineSub(face, 0.94f, 0.06f, 0.94f, 0.94f, face.accent, 2.2f)
             }
             BlockType.SNOW -> {
                 drawQuadSub(path, face, 0.08f, 0.56f, 0.62f, 0.88f, Color.White.copy(alpha = 0.65f))
@@ -546,7 +897,6 @@ object VoxelRenderer {
             BlockType.BEDROCK -> {
                 drawQuadSub(path, face, 0.08f, 0.18f, 0.42f, 0.50f, Color(0xFF17191C).copy(alpha = 0.72f))
                 drawQuadSub(path, face, 0.54f, 0.44f, 0.88f, 0.78f, Color(0xFF535961).copy(alpha = 0.52f))
-                drawQuadSub(path, face, 0.26f, 0.66f, 0.52f, 0.88f, Color(0xFF101214).copy(alpha = 0.78f))
             }
             else -> Unit
         }
@@ -629,21 +979,28 @@ object VoxelRenderer {
                 drawPath(top, color = b.topColor)
                 drawPath(left, color = b.sideColor)
                 drawPath(right, color = shadeColor(b.sideColor, 0.72f))
-                drawPath(top, color = Color.Black.copy(alpha = 0.25f), style = Stroke(2f))
-                drawPath(left, color = Color.Black.copy(alpha = 0.25f), style = Stroke(2f))
-                drawPath(right, color = Color.Black.copy(alpha = 0.25f), style = Stroke(2f))
+                drawPath(top, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
+                drawPath(left, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
+                drawPath(right, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
             }
             is HotbarSlot.Tool -> {
                 val tx = baseX + s * 0.1f
                 val ty = baseY + s * 0.1f
                 val handleColor = Color(0xFF7D532B)
-                val headColor = if (slot.toolType == ToolType.SWORD) Color(0xFF39E68B) else Color(0xFFD5DCE2)
+                val headColor = if (slot.toolType == ToolType.SWORD) Color(0xFF42E5EA) else Color(0xFFD5DCE2)
                 drawLine(handleColor, Offset(tx + s * 0.65f, ty + s * 0.85f), Offset(tx + s * 0.18f, ty + s * 0.28f), strokeWidth = 11f)
                 if (slot.toolType == ToolType.PICKAXE) {
                     drawLine(headColor, Offset(tx, ty + s * 0.42f), Offset(tx + s * 0.50f, ty + s * 0.08f), strokeWidth = 12f)
                 } else {
                     drawLine(headColor, Offset(tx + s * 0.35f, ty + s * 0.45f), Offset(tx - s * 0.05f, ty - s * 0.02f), strokeWidth = 14f)
                 }
+            }
+            is HotbarSlot.Food -> {
+                val fx0 = baseX + s * 0.2f
+                val fy0 = baseY + s * 0.25f
+                val color = if (slot.foodType == FoodType.COOKED_BEEF) Color(0xFFA84C2C) else Color(0xFFE53935)
+                drawRect(color = color, topLeft = Offset(fx0, fy0), size = Size(s * 0.48f, s * 0.42f))
+                drawRect(color = Color(0xFFF3D5B5), topLeft = Offset(fx0 + s * 0.08f, fy0 + s * 0.08f), size = Size(s * 0.14f, s * 0.14f))
             }
             HotbarSlot.InventoryMore -> Unit
         }
@@ -655,8 +1012,6 @@ object VoxelRenderer {
         blue = (c.blue * factor).coerceIn(0f, 1f),
         alpha = c.alpha
     )
-
-    private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     private fun bilerp(p0: Float, p1: Float, p2: Float, p3: Float, u: Float, v: Float): Float {
         val top = p0 + (p1 - p0) * u

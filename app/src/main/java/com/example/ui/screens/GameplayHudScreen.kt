@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -27,12 +28,13 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Hardware
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -60,17 +63,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.SummonRequest
 import com.example.data.BlockType
 import com.example.data.GameMode
 import com.example.data.GameSettings
 import com.example.data.HotbarSlot
 import com.example.data.SavedWorld
+import com.example.data.ToolType
 import com.example.engine.BlockParticle
+import com.example.engine.MobEngine
+import com.example.engine.MobEntity
+import com.example.engine.MobKind
+import com.example.engine.MobProjectile
 import com.example.engine.PlayerKinematics
 import com.example.engine.SoundManager
 import com.example.engine.VoxelPhysics
 import com.example.engine.VoxelRenderer
 import com.example.engine.VoxelWorld
+import com.example.ui.components.PixelFoodIcon
 import com.example.ui.components.PixelHeartsRow
 import com.example.ui.components.PixelHungerRow
 import com.example.ui.components.PixelToolIcon
@@ -82,20 +92,27 @@ import com.example.ui.theme.HotbarBg
 import com.example.ui.theme.HotbarBorderActive
 import com.example.ui.theme.HotbarBorderInactive
 import com.example.ui.theme.HotbarSlotBg
+import com.example.ui.theme.HungerOrange
 import com.example.ui.theme.PixelDisplayFamily
+import com.example.ui.theme.SkyMid
 import com.example.ui.theme.YcpeGreen
+import com.example.ui.theme.YcpeGreenDark
 import com.example.ui.theme.YcpeGreenHighlight
 import com.example.ui.theme.YcpePanelBg
 import com.example.ui.theme.YcpeRed
+import com.example.ui.theme.YcpeRedHighlight
 import com.example.ui.theme.YcpeTextPrimary
 import com.example.ui.theme.YcpeTextSecondary
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Screen 7: Full Interactive 3D Voxel Gameplay HUD matching the YCPE Figma design.
+ * Screen 7: Full Interactive 3D Voxel Gameplay HUD with realistic AO lighting, water swimming,
+ * articulated Minecraft mobs, combat, TNT explosions, hunger/XP, and mini-map radar.
  */
 @Composable
 fun GameplayHudScreen(
@@ -111,10 +128,19 @@ fun GameplayHudScreen(
     isPaused: Boolean,
     soundManager: SoundManager,
     statusMessage: String?,
+    deathReason: String,
+    summonRequest: SummonRequest?,
+    onConsumeSummon: () -> Unit,
     externalKinematics: PlayerKinematics,
     teleportNonce: Int,
     onSyncKinematics: (PlayerKinematics) -> Unit,
-    onFallDamage: (Int) -> Unit,
+    onTakeDamage: (Int, String) -> Unit,
+    onMineBlockSuccess: (BlockType) -> Unit,
+    onPlaceBlockSuccess: () -> Unit,
+    onEatFood: () -> Unit,
+    onMobKilled: (MobKind) -> Unit,
+    onHungerTick: () -> Unit,
+    onCycleDayNight: (Boolean) -> Unit,
     onRespawn: () -> Unit,
     onExitToMenu: () -> Unit
 ) {
@@ -133,21 +159,78 @@ fun GameplayHudScreen(
     var jumpHeld by remember { mutableStateOf(false) }
     var descendHeld by remember { mutableStateOf(false) }
 
-    // Visual animation state
+    // Visual animation, mobs & combat state
     var cloudTime by remember { mutableFloatStateOf(0f) }
     var walkBob by remember { mutableFloatStateOf(0f) }
     var swingProgress by remember { mutableFloatStateOf(0f) }
     var hurtFlash by remember { mutableFloatStateOf(0f) }
+    var knockbackVx by remember { mutableFloatStateOf(0f) }
+    var knockbackVz by remember { mutableFloatStateOf(0f) }
+    var hungerAccumulator by remember { mutableFloatStateOf(0f) }
+    var dayCycleTimer by remember { mutableFloatStateOf(0f) }
     var frameTick by remember { mutableIntStateOf(0) }
     val particles = remember { mutableStateListOf<BlockParticle>() }
+
+    val mobs = remember(world.id) {
+        mutableStateListOf<MobEntity>().apply {
+            addAll(MobEngine.spawnInitialMobs(voxelWorld, world.difficulty))
+        }
+    }
+    val projectiles = remember(world.id) { mutableStateListOf<MobProjectile>() }
+
+    // Handle /summon commands from ViewModel
+    LaunchedEffect(summonRequest?.nonce) {
+        val req = summonRequest ?: return@LaunchedEffect
+        val fx = -sin(kinematics.yaw)
+        val fz = -cos(kinematics.yaw)
+        val sx = (kinematics.x + fx * 2.6f).coerceIn(-12f, 11f)
+        val sz = (kinematics.z + fz * 2.6f).coerceIn(-12f, 11f)
+        val sy = voxelWorld.findSurfaceY(floor(sx.toDouble()).toInt(), floor(sz.toDouble()).toInt()) + 1.05f
+        mobs.add(MobEngine.createMob(req.kind, sx, sy, sz))
+        repeat(6) { idx ->
+            particles.add(
+                BlockParticle(
+                    x = sx + (idx % 3 - 1) * 0.25f,
+                    y = sy + 0.7f,
+                    z = sz + ((idx / 3) - 0.5f) * 0.25f,
+                    vx = (idx % 3 - 1) * 1.2f,
+                    vy = 1.8f,
+                    vz = ((idx / 3) - 0.5f) * 1.2f,
+                    color = Color.White,
+                    life = 0.8f,
+                    size = 0.10f
+                )
+            )
+        }
+        onConsumeSummon()
+    }
 
     // Keep reference to live kinematics for pause/save sync
     LaunchedEffect(kinematics) {
         onSyncKinematics(kinematics)
     }
 
+    val spawnParticles: (Int, Int, Int, BlockType, Int) -> Unit = { bx, by, bz, block, count ->
+        val rng = Random(bx * 73 + by * 31 + bz * 17 + frameTick)
+        repeat(count) {
+            particles.add(
+                BlockParticle(
+                    x = bx + 0.2f + rng.nextFloat() * 0.6f,
+                    y = by + 0.2f + rng.nextFloat() * 0.6f,
+                    z = bz + 0.2f + rng.nextFloat() * 0.6f,
+                    vx = (rng.nextFloat() - 0.5f) * 3.5f,
+                    vy = 1.8f + rng.nextFloat() * 3.2f,
+                    vz = (rng.nextFloat() - 0.5f) * 3.5f,
+                    color = if (it % 2 == 0) block.topColor else block.sideColor,
+                    life = 1f,
+                    size = 0.08f + rng.nextFloat() * 0.07f
+                )
+            )
+        }
+    }
+
     // Real-time game loop driven by vsync frames
-    LaunchedEffect(isPaused, voxelWorld, world.gameMode, settings.autoJump) {
+    LaunchedEffect(isPaused, voxelWorld, world.gameMode, world.difficulty, world.isDay, settings.autoJump) {
         if (isPaused) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
@@ -163,6 +246,13 @@ fun GameplayHudScreen(
                 }
                 if (swingProgress > 0f) {
                     swingProgress = (swingProgress + dt * 5.2f).let { if (it >= 1f) 0f else it }
+                }
+
+                // Gentle automatic day/night progression (~95s per half-day)
+                dayCycleTimer += dt
+                if (dayCycleTimer >= 95f) {
+                    dayCycleTimer = 0f
+                    onCycleDayNight(!world.isDay)
                 }
 
                 // Update particles
@@ -201,14 +291,69 @@ fun GameplayHudScreen(
                         descendPressed = descendHeld,
                         isCreative = world.gameMode == GameMode.CREATIVE,
                         autoJump = settings.autoJump,
-                        dt = dt
+                        dt = dt,
+                        impulseX = knockbackVx,
+                        impulseZ = knockbackVz
                     )
+                    knockbackVx *= 0.84f
+                    knockbackVz *= 0.84f
+
                     if (stepped.lastFallDamage > 0) {
                         hurtFlash = 0.65f
-                        onFallDamage(stepped.lastFallDamage)
+                        onTakeDamage(stepped.lastFallDamage, "Fell from a high place.")
                         kinematics = stepped.copy(lastFallDamage = 0)
                     } else {
                         kinematics = stepped
+                    }
+
+                    // Survival hunger drain & natural healing
+                    if (world.gameMode == GameMode.SURVIVAL) {
+                        val moveActivity = abs(fwd) + abs(strafe) + (if (jumpHeld) 0.4f else 0f)
+                        hungerAccumulator += (0.14f + moveActivity) * dt
+                        if (hungerAccumulator >= 14f) {
+                            hungerAccumulator = 0f
+                            onHungerTick()
+                        }
+                    }
+
+                    // Step 3D mobs & flying projectiles
+                    val mobEvents = MobEngine.stepMobs(
+                        world = voxelWorld,
+                        mobs = mobs,
+                        projectiles = projectiles,
+                        playerX = kinematics.x,
+                        playerY = kinematics.y,
+                        playerZ = kinematics.z,
+                        isDay = world.isDay,
+                        isSurvival = world.gameMode == GameMode.SURVIVAL,
+                        difficulty = world.difficulty,
+                        dt = dt
+                    )
+                    if (mobEvents.creeperHissed) {
+                        soundManager.playHiss()
+                    }
+                    if (mobEvents.explosions.isNotEmpty()) {
+                        soundManager.playExplosion()
+                        mobEvents.explosions.forEach { (ex, ey, ez) ->
+                            val destroyed = voxelWorld.explodeAt(ex, ey, ez, radius = 2)
+                            destroyed.take(12).forEach { (blockType, pos) ->
+                                spawnParticles(pos.first, pos.second, pos.third, blockType, 2)
+                            }
+                        }
+                    }
+                    if (mobEvents.particles.isNotEmpty()) {
+                        particles.addAll(mobEvents.particles)
+                    }
+                    knockbackVx += mobEvents.knockbackX
+                    knockbackVz += mobEvents.knockbackZ
+                    if (mobEvents.playerDamage > 0) {
+                        hurtFlash = 0.72f
+                        val reason = if (mobEvents.explosions.isNotEmpty()) {
+                            "Blown up by a Creeper."
+                        } else {
+                            "Slain by a hostile mob."
+                        }
+                        onTakeDamage(mobEvents.playerDamage, reason)
                     }
                 }
                 frameTick++
@@ -222,65 +367,156 @@ fun GameplayHudScreen(
     val targetedHit = remember(frameTick, voxelWorld.version, eyeX, eyeY, eyeZ, kinematics.yaw, kinematics.pitch) {
         VoxelPhysics.raycast(voxelWorld, eyeX, eyeY, eyeZ, kinematics.yaw, kinematics.pitch, maxDistance = 6.5f)
     }
-
-    val spawnParticles: (Int, Int, Int, BlockType) -> Unit = { bx, by, bz, block ->
-        val rng = Random(bx * 73 + by * 31 + bz * 17 + frameTick)
-        repeat(8) {
-            particles.add(
-                BlockParticle(
-                    x = bx + 0.2f + rng.nextFloat() * 0.6f,
-                    y = by + 0.2f + rng.nextFloat() * 0.6f,
-                    z = bz + 0.2f + rng.nextFloat() * 0.6f,
-                    vx = (rng.nextFloat() - 0.5f) * 3.0f,
-                    vy = 1.6f + rng.nextFloat() * 2.8f,
-                    vz = (rng.nextFloat() - 0.5f) * 3.0f,
-                    color = if (it % 2 == 0) block.topColor else block.sideColor,
-                    life = 1f,
-                    size = 0.08f + rng.nextFloat() * 0.06f
-                )
-            )
-        }
+    val rawTargetedMob = remember(frameTick, eyeX, eyeY, eyeZ, kinematics.yaw, kinematics.pitch, mobs.size) {
+        MobEngine.raycastMobs(mobs, eyeX, eyeY, eyeZ, kinematics.yaw, kinematics.pitch, maxDistance = 4.8f)
     }
-
-    val breakTargetedBlock: () -> Unit = {
-        swingProgress = 0.02f
-        val hit = targetedHit
-        if (hit != null) {
-            val targetBlock = voxelWorld.getBlock(hit.blockX, hit.blockY, hit.blockZ)
-            if (targetBlock != BlockType.BEDROCK && targetBlock != BlockType.AIR) {
-                if (voxelWorld.setBlock(hit.blockX, hit.blockY, hit.blockZ, BlockType.AIR)) {
-                    spawnParticles(hit.blockX, hit.blockY, hit.blockZ, targetBlock)
-                    soundManager.playBreakBlock()
-                }
-            }
-        }
-    }
-
-    val placeSelectedBlock: () -> Unit = {
-        swingProgress = 0.02f
-        val activeSlot = hotbar.getOrNull(selectedSlotIndex)
-        val hit = targetedHit
-        if (activeSlot is HotbarSlot.Block && activeSlot.blockType.placeable && hit != null) {
-            val ax = hit.adjacentX
-            val ay = hit.adjacentY
-            val az = hit.adjacentZ
-            // Prevent trapping the player inside the newly placed block
-            val overlapsPlayer = ax == floor(kinematics.x.toDouble()).toInt() &&
-                az == floor(kinematics.z.toDouble()).toInt() &&
-                (ay == floor(kinematics.y.toDouble()).toInt() || ay == floor((kinematics.y + 1f).toDouble()).toInt())
-            if (!overlapsPlayer && voxelWorld.getBlock(ax, ay, az) == BlockType.AIR) {
-                if (voxelWorld.setBlock(ax, ay, az, activeSlot.blockType)) {
-                    spawnParticles(ax, ay, az, activeSlot.blockType)
-                    soundManager.playPlaceBlock()
-                }
-            }
-        }
+    val targetedMob = remember(rawTargetedMob, targetedHit) {
+        if (rawTargetedMob != null && (targetedHit == null || rawTargetedMob.distance <= targetedHit.distance + 0.25f)) {
+            rawTargetedMob
+        } else null
     }
 
     val activeHotbarSlot = hotbar.getOrNull(selectedSlotIndex) ?: HotbarSlot.Block(BlockType.GRASS)
 
+    val detonateTnt: (Int, Int, Int) -> Unit = { tx, ty, tz ->
+        soundManager.playExplosion()
+        val destroyed = voxelWorld.explodeAt(tx, ty, tz, radius = 2)
+        spawnParticles(tx, ty, tz, BlockType.TNT, 12)
+        destroyed.take(10).forEach { (b, pos) ->
+            spawnParticles(pos.first, pos.second, pos.third, b, 2)
+        }
+        // Blast nearby mobs
+        val mIter = mobs.listIterator()
+        while (mIter.hasNext()) {
+            val m = mIter.next()
+            val dx = m.x - (tx + 0.5f)
+            val dy = m.y - (ty + 0.5f)
+            val dz = m.z - (tz + 0.5f)
+            val dist = sqrt(dx * dx + dy * dy + dz * dz)
+            if (dist < 4.2f) {
+                val dmg = ((1f - dist / 4.2f) * 16f).toInt().coerceAtLeast(3)
+                if (m.health - dmg <= 0) {
+                    mIter.remove()
+                    onMobKilled(m.kind)
+                } else {
+                    val inv = 1f / dist.coerceAtLeast(0.2f)
+                    mIter.set(
+                        m.copy(
+                            health = m.health - dmg,
+                            hurtTimer = 0.35f,
+                            vx = dx * inv * 5f,
+                            vy = 4.5f,
+                            vz = dz * inv * 5f
+                        )
+                    )
+                }
+            }
+        }
+        // Blast player if too close in Survival
+        val pdx = kinematics.x - (tx + 0.5f)
+        val pdy = kinematics.y - (ty + 0.5f)
+        val pdz = kinematics.z - (tz + 0.5f)
+        val pDist = sqrt(pdx * pdx + pdy * pdy + pdz * pdz)
+        if (pDist < 4.5f) {
+            val inv = 1f / pDist.coerceAtLeast(0.2f)
+            knockbackVx += pdx * inv * 6.5f
+            knockbackVz += pdz * inv * 6.5f
+            val dmg = ((1f - pDist / 4.5f) * 10f).toInt().coerceAtLeast(1)
+            hurtFlash = 0.7f
+            onTakeDamage(dmg, "Blown up by TNT.")
+        }
+    }
+
+    val breakOrAttackAction: () -> Unit = {
+        swingProgress = 0.02f
+        val mobHit = targetedMob
+        if (mobHit != null) {
+            val idx = mobs.indexOfFirst { it.id == mobHit.mobId }
+            if (idx >= 0) {
+                val target = mobs[idx]
+                val dmg = when (activeHotbarSlot) {
+                    is HotbarSlot.Tool -> if (activeHotbarSlot.toolType == ToolType.SWORD) 7 else 4
+                    else -> 2
+                }
+                soundManager.playMobHit()
+                val dx = target.x - kinematics.x
+                val dz = target.z - kinematics.z
+                val inv = 1f / sqrt(dx * dx + dz * dz).coerceAtLeast(0.2f)
+                repeat(6) { pIdx ->
+                    particles.add(
+                        BlockParticle(
+                            x = target.x + (pIdx % 3 - 1) * 0.18f,
+                            y = target.y + target.kind.height * 0.65f,
+                            z = target.z + ((pIdx / 3) - 0.5f) * 0.18f,
+                            vx = (pIdx % 3 - 1) * 1.8f,
+                            vy = 2.0f,
+                            vz = ((pIdx / 3) - 0.5f) * 1.8f,
+                            color = if (target.kind.isHostile) YcpeGreenHighlight else YcpeRedHighlight,
+                            life = 0.75f,
+                            size = 0.09f
+                        )
+                    )
+                }
+                val remaining = target.health - dmg
+                if (remaining <= 0) {
+                    mobs.removeAt(idx)
+                    onMobKilled(target.kind)
+                } else {
+                    mobs[idx] = target.copy(
+                        health = remaining,
+                        hurtTimer = 0.32f,
+                        vx = dx * inv * 4.2f,
+                        vy = 3.2f,
+                        vz = dz * inv * 4.2f
+                    )
+                }
+            }
+        } else {
+            val hit = targetedHit
+            if (hit != null) {
+                val targetBlock = voxelWorld.getBlock(hit.blockX, hit.blockY, hit.blockZ)
+                if (targetBlock == BlockType.TNT) {
+                    detonateTnt(hit.blockX, hit.blockY, hit.blockZ)
+                } else if (targetBlock != BlockType.BEDROCK && targetBlock != BlockType.AIR) {
+                    if (voxelWorld.setBlock(hit.blockX, hit.blockY, hit.blockZ, BlockType.AIR)) {
+                        spawnParticles(hit.blockX, hit.blockY, hit.blockZ, targetBlock, 8)
+                        soundManager.playBreakBlock()
+                        onMineBlockSuccess(targetBlock)
+                    }
+                }
+            }
+        }
+    }
+
+    val placeOrEatAction: () -> Unit = {
+        swingProgress = 0.02f
+        val activeSlot = hotbar.getOrNull(selectedSlotIndex)
+        if (activeSlot is HotbarSlot.Food) {
+            onEatFood()
+        } else {
+            val hit = targetedHit
+            val hasStock = world.gameMode == GameMode.CREATIVE ||
+                (activeSlot is HotbarSlot.Block && activeSlot.count > 0)
+            if (activeSlot is HotbarSlot.Block && hasStock && activeSlot.blockType.placeable && hit != null) {
+                val ax = hit.adjacentX
+                val ay = hit.adjacentY
+                val az = hit.adjacentZ
+                val overlapsPlayer = ax == floor(kinematics.x.toDouble()).toInt() &&
+                    az == floor(kinematics.z.toDouble()).toInt() &&
+                    (ay == floor(kinematics.y.toDouble()).toInt() || ay == floor((kinematics.y + 1f).toDouble()).toInt())
+                if (!overlapsPlayer && voxelWorld.getBlock(ax, ay, az) == BlockType.AIR) {
+                    if (voxelWorld.setBlock(ax, ay, az, activeSlot.blockType)) {
+                        spawnParticles(ax, ay, az, activeSlot.blockType, 6)
+                        soundManager.playPlaceBlock()
+                        onPlaceBlockSuccess()
+                    }
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Live 3D Voxel Viewport + Drag-to-Look gesture
+        // 1. Live 3D Voxel & Articulated Mob Viewport + Drag-to-Look gesture
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -295,19 +531,22 @@ fun GameplayHudScreen(
                     }
                 }
         ) {
-            // Touch frameTick to ensure reactive redraw every animation frame
             val _tick = frameTick
             VoxelRenderer.render(
                 drawScope = this,
                 world = voxelWorld,
+                mobs = mobs,
+                projectiles = projectiles,
                 camX = eyeX,
                 camY = eyeY,
                 camZ = eyeZ,
                 yaw = kinematics.yaw,
                 pitch = kinematics.pitch,
                 isDay = world.isDay,
+                isInWater = kinematics.isInWater,
                 renderDistance = settings.renderDistance,
                 targetedHit = targetedHit,
+                targetedMob = targetedMob,
                 particles = particles,
                 heldSlot = activeHotbarSlot,
                 swingProgress = swingProgress,
@@ -316,27 +555,28 @@ fun GameplayHudScreen(
             )
         }
 
-        // 2. Crisp Center Crosshair
+        // 2. Crisp Center Crosshair (turns warm red/cyan when targeting a mob)
         Canvas(
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(22.dp)
         ) {
             val c = center
+            val tint = if (targetedMob != null) YcpeRedHighlight else Color.White.copy(alpha = 0.95f)
             drawLine(Color.Black.copy(alpha = 0.65f), Offset(c.x - 9f, c.y), Offset(c.x + 9f, c.y), strokeWidth = 4.2f)
             drawLine(Color.Black.copy(alpha = 0.65f), Offset(c.x, c.y - 9f), Offset(c.x, c.y + 9f), strokeWidth = 4.2f)
-            drawLine(Color.White.copy(alpha = 0.95f), Offset(c.x - 8f, c.y), Offset(c.x + 8f, c.y), strokeWidth = 2.2f)
-            drawLine(Color.White.copy(alpha = 0.95f), Offset(c.x, c.y - 8f), Offset(c.x, c.y + 8f), strokeWidth = 2.2f)
+            drawLine(tint, Offset(c.x - 8f, c.y), Offset(c.x + 8f, c.y), strokeWidth = 2.2f)
+            drawLine(tint, Offset(c.x, c.y - 8f), Offset(c.x, c.y + 8f), strokeWidth = 2.2f)
         }
 
-        // 3. Safe-area HUD Overlay (exact Figma layout!)
+        // 3. Safe-area HUD Overlay
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // TOP-LEFT: Coordinates & Health/Hunger
+            // TOP-LEFT: Coordinates, Health/Hunger, Target Mob badge & Water badge
             Column(
                 modifier = Modifier.align(Alignment.TopStart),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -372,7 +612,37 @@ fun GameplayHudScreen(
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                // Status toast (e.g., command result)
+
+                if (kinematics.isInWater) {
+                    Text(
+                        text = "IN WATER · HOLD JUMP TO SWIM",
+                        color = SkyMid,
+                        fontFamily = PixelDisplayFamily,
+                        fontSize = 8.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+
+                if (targetedMob != null) {
+                    val mob = mobs.firstOrNull { it.id == targetedMob.mobId }
+                    if (mob != null) {
+                        Text(
+                            text = "${mob.kind.displayName.uppercase()} · HP ${mob.health}/${mob.kind.maxHealth}",
+                            color = if (mob.kind.isHostile) YcpeRedHighlight else YcpeGreenHighlight,
+                            fontFamily = PixelDisplayFamily,
+                            fontSize = 9.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                // Status toast (e.g., command / pickup / XP result)
                 if (!statusMessage.isNullOrBlank()) {
                     Text(
                         text = statusMessage,
@@ -388,7 +658,7 @@ fun GameplayHudScreen(
                 }
             }
 
-            // TOP-CENTER: Chat/Commands + Pause buttons (exact Figma icons!)
+            // TOP-CENTER: Chat/Commands + Pause buttons
             Row(
                 modifier = Modifier.align(Alignment.TopCenter),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -407,9 +677,10 @@ fun GameplayHudScreen(
                 )
             }
 
-            // TOP-RIGHT: Live Top-Down Mini-Map
+            // TOP-RIGHT: Live Top-Down Mini-Map with Mob Radar Dots
             LiveMiniMap(
                 voxelWorld = voxelWorld,
+                mobs = mobs,
                 playerX = kinematics.x,
                 playerZ = kinematics.z,
                 playerYaw = kinematics.yaw,
@@ -450,88 +721,153 @@ fun GameplayHudScreen(
                 }
             }
 
-            // BOTTOM-CENTER: 9-Slot Voxel Hotbar
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(HotbarBg)
-                    .border(1.5.dp, HotbarBorderInactive, RoundedCornerShape(4.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // BOTTOM-CENTER: Minecraft Green XP Bar (Survival) + 9-Slot Hotbar
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                hotbar.forEachIndexed { idx, slot ->
-                    val selected = idx == selectedSlotIndex
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (selected) Color.White.copy(alpha = 0.16f) else HotbarSlotBg)
-                            .border(
-                                width = if (selected) 2.5.dp else 1.dp,
-                                color = if (selected) HotbarBorderActive else HotbarBorderInactive.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(2.dp)
-                            )
-                            .clickable {
-                                soundManager.playClick()
-                                if (slot is HotbarSlot.InventoryMore) {
-                                    onOpenInventory()
-                                } else {
-                                    onSelectSlot(idx)
-                                }
-                            }
-                            .testTag("hotbar_slot_$idx"),
-                        contentAlignment = Alignment.Center
+                if (world.gameMode == GameMode.SURVIVAL) {
+                    val xpLevel = world.xpPoints / 25
+                    val xpProgress = (world.xpPoints % 25) / 25f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        when (slot) {
-                            is HotbarSlot.Block -> {
-                                VoxelBlockIcon(block = slot.blockType, iconSize = 28.dp)
-                                if (world.gameMode == GameMode.SURVIVAL) {
-                                    Text(
-                                        text = slot.count.toString(),
-                                        color = Color.White,
-                                        fontFamily = PixelDisplayFamily,
-                                        fontSize = 8.sp,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(end = 3.dp, bottom = 1.dp)
-                                    )
-                                }
-                            }
-                            is HotbarSlot.Tool -> PixelToolIcon(toolType = slot.toolType, iconSize = 26.dp)
-                            HotbarSlot.InventoryMore -> Icon(
-                                imageVector = Icons.Filled.MoreHoriz,
-                                contentDescription = stringResource(R.string.cd_inventory),
-                                tint = YcpeTextSecondary,
-                                modifier = Modifier.size(22.dp)
+                        if (xpLevel > 0) {
+                            Text(
+                                text = xpLevel.toString(),
+                                color = YcpeGreenHighlight,
+                                fontFamily = PixelDisplayFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp
                             )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(260.dp)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .border(1.dp, YcpeGreenDark, RoundedCornerShape(2.dp))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(xpProgress.coerceIn(0.03f, 1f))
+                                    .height(5.dp)
+                                    .background(YcpeGreenHighlight)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(HotbarBg)
+                        .border(1.5.dp, HotbarBorderInactive, RoundedCornerShape(4.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    hotbar.forEachIndexed { idx, slot ->
+                        val selected = idx == selectedSlotIndex
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (selected) Color.White.copy(alpha = 0.16f) else HotbarSlotBg)
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) HotbarBorderActive else HotbarBorderInactive.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(2.dp)
+                                )
+                                .clickable {
+                                    soundManager.playClick()
+                                    if (slot is HotbarSlot.InventoryMore) {
+                                        onOpenInventory()
+                                    } else {
+                                        onSelectSlot(idx)
+                                    }
+                                }
+                                .testTag("hotbar_slot_$idx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when (slot) {
+                                is HotbarSlot.Block -> {
+                                    val dim = if (world.gameMode == GameMode.SURVIVAL && slot.count <= 0) 0.32f else 1f
+                                    VoxelBlockIcon(
+                                        block = slot.blockType,
+                                        iconSize = 28.dp,
+                                        modifier = Modifier.alpha(dim)
+                                    )
+                                    if (world.gameMode == GameMode.SURVIVAL) {
+                                        Text(
+                                            text = slot.count.toString(),
+                                            color = if (slot.count > 0) Color.White else YcpeRedHighlight,
+                                            fontFamily = PixelDisplayFamily,
+                                            fontSize = 8.sp,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(end = 3.dp, bottom = 1.dp)
+                                        )
+                                    }
+                                }
+                                is HotbarSlot.Tool -> PixelToolIcon(toolType = slot.toolType, iconSize = 26.dp)
+                                is HotbarSlot.Food -> {
+                                    val dim = if (world.gameMode == GameMode.SURVIVAL && slot.count <= 0) 0.32f else 1f
+                                    PixelFoodIcon(
+                                        foodType = slot.foodType,
+                                        iconSize = 24.dp,
+                                        modifier = Modifier.alpha(dim)
+                                    )
+                                    if (world.gameMode == GameMode.SURVIVAL) {
+                                        Text(
+                                            text = slot.count.toString(),
+                                            color = if (slot.count > 0) Color.White else YcpeRedHighlight,
+                                            fontFamily = PixelDisplayFamily,
+                                            fontSize = 8.sp,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(end = 3.dp, bottom = 1.dp)
+                                        )
+                                    }
+                                }
+                                HotbarSlot.InventoryMore -> Icon(
+                                    imageVector = Icons.Filled.MoreHoriz,
+                                    contentDescription = stringResource(R.string.cd_inventory),
+                                    tint = YcpeTextSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // BOTTOM-RIGHT: Mine, Place & Jump Action Buttons
+            // BOTTOM-RIGHT: Attack/Mine, Eat/Place & Jump/Fly Action Buttons
             Column(
                 modifier = Modifier.align(Alignment.BottomEnd),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val isAttackingMob = targetedMob != null
                     ActionSquareButton(
-                        icon = Icons.Filled.Hardware,
-                        label = "MINE",
-                        contentDescription = stringResource(R.string.cd_break_block),
-                        accent = Color(0xFFF37165),
-                        onClick = breakTargetedBlock,
+                        icon = if (isAttackingMob) Icons.Filled.Security else Icons.Filled.Hardware,
+                        label = if (isAttackingMob) "HIT" else "MINE",
+                        contentDescription = if (isAttackingMob) "Attack mob" else stringResource(R.string.cd_break_block),
+                        accent = if (isAttackingMob) YcpeRedHighlight else Color(0xFFF37165),
+                        onClick = breakOrAttackAction,
                         tag = "hud_mine_button"
                     )
+                    val isEatingFood = activeHotbarSlot is HotbarSlot.Food
                     ActionSquareButton(
-                        icon = Icons.Filled.AddBox,
-                        label = "PLACE",
-                        contentDescription = stringResource(R.string.cd_place_block),
-                        accent = YcpeGreenHighlight,
-                        onClick = placeSelectedBlock,
+                        icon = if (isEatingFood) Icons.Filled.Restaurant else Icons.Filled.AddBox,
+                        label = if (isEatingFood) "EAT" else "PLACE",
+                        contentDescription = if (isEatingFood) "Eat food" else stringResource(R.string.cd_place_block),
+                        accent = if (isEatingFood) HungerOrange else YcpeGreenHighlight,
+                        onClick = placeOrEatAction,
                         tag = "hud_place_button"
                     )
                 }
@@ -557,7 +893,7 @@ fun GameplayHudScreen(
                 } else {
                     HoldablePadButton(
                         icon = Icons.Filled.KeyboardArrowUp,
-                        label = "JUMP",
+                        label = if (kinematics.isInWater) "SWIM" else "JUMP",
                         contentDescription = stringResource(R.string.cd_jump),
                         onPressChange = { jumpHeld = it },
                         widthDp = 102,
@@ -567,7 +903,7 @@ fun GameplayHudScreen(
             }
         }
 
-        // Red hurt vignette flash on fall damage
+        // Red hurt vignette flash on damage
         if (hurtFlash > 0f) {
             Box(
                 modifier = Modifier
@@ -598,7 +934,7 @@ fun GameplayHudScreen(
                             fontSize = 22.sp
                         )
                         Text(
-                            text = "Fell from a high place.",
+                            text = deathReason,
                             color = YcpeTextSecondary,
                             fontFamily = PixelDisplayFamily,
                             fontSize = 10.sp
@@ -757,6 +1093,7 @@ private fun ActionSquareButton(
 @Composable
 private fun LiveMiniMap(
     voxelWorld: VoxelWorld,
+    mobs: List<MobEntity>,
     playerX: Float,
     playerZ: Float,
     playerYaw: Float,
@@ -803,9 +1140,29 @@ private fun LiveMiniMap(
                 }
             }
 
-            // Player directional chevron
+            // Mob radar dots (green = friendly passive, red = hostile)
             val cx = size.width * 0.5f
             val cy = size.height * 0.5f
+            for (mob in mobs) {
+                val mdx = mob.x - playerX
+                val mdz = mob.z - playerZ
+                if (abs(mdx) <= radius + 0.5f && abs(mdz) <= radius + 0.5f) {
+                    val mx = cx + mdx * cellSize
+                    val my = cy + mdz * cellSize
+                    drawCircle(
+                        color = Color.Black,
+                        radius = 3.2f,
+                        center = Offset(mx, my)
+                    )
+                    drawCircle(
+                        color = if (mob.kind.isHostile) YcpeRedHighlight else YcpeGreenHighlight,
+                        radius = 2.2f,
+                        center = Offset(mx, my)
+                    )
+                }
+            }
+
+            // Player directional chevron
             val fx = -sin(playerYaw)
             val fz = -cos(playerYaw)
             val rx = cos(playerYaw)

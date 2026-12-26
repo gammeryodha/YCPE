@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
                 val hotbar by viewModel.hotbar.collectAsStateWithLifecycle()
                 val selectedSlot by viewModel.selectedSlot.collectAsStateWithLifecycle()
                 val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+                val deathReason by viewModel.deathReason.collectAsStateWithLifecycle()
+                val summonRequest by viewModel.summonRequest.collectAsStateWithLifecycle()
                 val teleportNonce by viewModel.teleportNonce.collectAsStateWithLifecycle()
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -116,10 +118,19 @@ class MainActivity : ComponentActivity() {
                                     isPaused = screen == AppScreen.PAUSE_MENU || showSettings || showInventory || showCommands,
                                     soundManager = viewModel.soundManager,
                                     statusMessage = statusMessage,
+                                    deathReason = deathReason,
+                                    summonRequest = summonRequest,
+                                    onConsumeSummon = viewModel::acknowledgeSummon,
                                     externalKinematics = kinematics,
                                     teleportNonce = teleportNonce,
                                     onSyncKinematics = viewModel::syncKinematics,
-                                    onFallDamage = viewModel::applyDamage,
+                                    onTakeDamage = viewModel::applyDamage,
+                                    onMineBlockSuccess = viewModel::collectMinedBlock,
+                                    onPlaceBlockSuccess = viewModel::consumePlacedBlock,
+                                    onEatFood = viewModel::eatActiveFood,
+                                    onMobKilled = viewModel::onMobKilled,
+                                    onHungerTick = viewModel::onHungerTick,
+                                    onCycleDayNight = viewModel::setDayNight,
                                     onRespawn = viewModel::respawnPlayer,
                                     onExitToMenu = viewModel::triggerSaveAndExit
                                 )
@@ -156,10 +167,11 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Block Inventory Overlay
+                    // Block & Item Inventory Overlay
                     if (showInventory) {
                         InventoryOverlay(
                             onPickBlock = viewModel::equipBlockInActiveSlot,
+                            onPickFood = viewModel::equipFoodInActiveSlot,
                             onDismiss = viewModel::closeInventory
                         )
                     }

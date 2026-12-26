@@ -6,12 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppScreen
 import com.example.data.BlockType
 import com.example.data.Difficulty
+import com.example.data.FoodType
 import com.example.data.GameMode
 import com.example.data.GameSettings
 import com.example.data.HotbarSlot
 import com.example.data.SavedWorld
 import com.example.data.ToolType
 import com.example.data.WorldRepository
+import com.example.engine.MobKind
 import com.example.engine.PlayerKinematics
 import com.example.engine.SoundManager
 import com.example.engine.VoxelWorld
@@ -22,6 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class SummonRequest(
+    val nonce: Int,
+    val kind: MobKind
+)
 
 class YcpeViewModel(
     private val repository: WorldRepository,
@@ -62,6 +69,13 @@ class YcpeViewModel(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _deathReason = MutableStateFlow("Fell from a high place.")
+    val deathReason: StateFlow<String> = _deathReason.asStateFlow()
+
+    private val _summonRequest = MutableStateFlow<SummonRequest?>(null)
+    val summonRequest: StateFlow<SummonRequest?> = _summonRequest.asStateFlow()
+    private var summonCounter = 0
 
     private val _teleportNonce = MutableStateFlow(0)
     val teleportNonce: StateFlow<Int> = _teleportNonce.asStateFlow()
@@ -163,10 +177,13 @@ class YcpeViewModel(
             pitch = world.playerPitch,
             onGround = false
         )
+        _hotbar.value = defaultHotbar()
         _selectedSlot.value = 0
         _showInventory.value = false
         _showCommands.value = false
         _statusMessage.value = null
+        _deathReason.value = "Fell from a high place."
+        _summonRequest.value = null
     }
 
     fun onWorldLoaded() {
@@ -241,14 +258,151 @@ class YcpeViewModel(
         _showInventory.value = false
     }
 
-    fun equipBlockInActiveSlot(block: BlockType) {
+    fun equipBlockInActiveSlot(block: BlockType, count: Int = 64) {
         soundManager.playClick()
         val list = _hotbar.value.toMutableList()
         val targetSlot = _selectedSlot.value.coerceIn(0, 7)
-        list[targetSlot] = HotbarSlot.Block(block, 64)
+        list[targetSlot] = HotbarSlot.Block(block, count)
         _hotbar.value = list
         _showInventory.value = false
         showTransientStatus("Equipped ${block.displayName}")
+    }
+
+    fun equipFoodInActiveSlot(food: FoodType, count: Int = 8) {
+        soundManager.playClick()
+        val list = _hotbar.value.toMutableList()
+        val targetSlot = _selectedSlot.value.coerceIn(0, 7)
+        list[targetSlot] = HotbarSlot.Food(food, count)
+        _hotbar.value = list
+        _showInventory.value = false
+        showTransientStatus("Equipped ${food.displayName}")
+    }
+
+    fun collectMinedBlock(block: BlockType) {
+        val w = _activeWorld.value ?: return
+        if (w.gameMode != GameMode.SURVIVAL) return
+
+        val dropBlock = if (block == BlockType.STONE) BlockType.COBBLESTONE else block
+        val xpGain = when (block) {
+            BlockType.DIAMOND_ORE, BlockType.EMERALD_ORE -> 10
+            BlockType.GOLD_BLOCK, BlockType.IRON_ORE, BlockType.COAL_ORE -> 4
+            else -> 1
+        }
+        awardXp(xpGain)
+
+        val list = _hotbar.value.toMutableList()
+        // If Leaves broken, 30% chance to drop an Apple
+        if (block == BlockType.LEAVES && (0..9).random() < 3) {
+            addFoodToHotbar(list, FoodType.APPLE, 1)
+            _hotbar.value = list
+            showTransientStatus("+1 Red Apple · +$xpGain XP")
+            return
+        }
+
+        val existingIdx = (0..7).firstOrNull { idx ->
+            val s = list[idx]
+            s is HotbarSlot.Block && s.blockType == dropBlock
+        }
+        if (existingIdx != null) {
+            val existing = list[existingIdx] as HotbarSlot.Block
+            list[existingIdx] = existing.copy(count = (existing.count + 1).coerceAtMost(99))
+        } else {
+            val emptyOrReplaceIdx = (0..7).firstOrNull { idx ->
+                val s = list[idx]
+                (s is HotbarSlot.Block && s.count <= 0)
+            } ?: listOf(0, 1, 2, 3, 7).firstOrNull { list[it] is HotbarSlot.Block }
+            if (emptyOrReplaceIdx != null) {
+                list[emptyOrReplaceIdx] = HotbarSlot.Block(dropBlock, 1)
+            }
+        }
+        _hotbar.value = list
+    }
+
+    fun consumePlacedBlock() {
+        val w = _activeWorld.value ?: return
+        if (w.gameMode != GameMode.SURVIVAL) return
+        val idx = _selectedSlot.value.coerceIn(0, 7)
+        val list = _hotbar.value.toMutableList()
+        val slot = list[idx]
+        if (slot is HotbarSlot.Block) {
+            list[idx] = slot.copy(count = (slot.count - 1).coerceAtLeast(0))
+            _hotbar.value = list
+        }
+    }
+
+    fun eatActiveFood() {
+        val w = _activeWorld.value ?: return
+        val idx = _selectedSlot.value.coerceIn(0, 7)
+        val list = _hotbar.value.toMutableList()
+        val slot = list[idx] as? HotbarSlot.Food ?: return
+        if (slot.count <= 0) return
+
+        if (w.gameMode == GameMode.SURVIVAL && w.hunger >= 20 && w.health >= 20) {
+            showTransientStatus("Hunger already full")
+            return
+        }
+
+        soundManager.playEat()
+        val nextHunger = (w.hunger + slot.foodType.hungerRestore).coerceAtMost(20)
+        val nextHealth = (w.health + slot.foodType.healthRestore).coerceAtMost(20)
+        _activeWorld.value = w.copy(hunger = nextHunger, health = nextHealth)
+        if (w.gameMode == GameMode.SURVIVAL) {
+            list[idx] = slot.copy(count = (slot.count - 1).coerceAtLeast(0))
+            _hotbar.value = list
+        }
+        showTransientStatus("Ate ${slot.foodType.displayName}")
+    }
+
+    fun onMobKilled(kind: MobKind) {
+        val w = _activeWorld.value ?: return
+        val xp = if (kind.isHostile) 12 else 5
+        awardXp(xp)
+
+        if (w.gameMode == GameMode.SURVIVAL && !kind.isHostile) {
+            val list = _hotbar.value.toMutableList()
+            addFoodToHotbar(list, FoodType.COOKED_BEEF, 1)
+            _hotbar.value = list
+            showTransientStatus("+1 Steak · +$xp XP")
+        } else {
+            showTransientStatus("Defeated ${kind.displayName} · +$xp XP")
+        }
+    }
+
+    private fun addFoodToHotbar(list: MutableList<HotbarSlot>, food: FoodType, amount: Int) {
+        val existingIdx = (0..7).firstOrNull { idx ->
+            val s = list[idx]
+            s is HotbarSlot.Food && s.foodType == food
+        }
+        if (existingIdx != null) {
+            val existing = list[existingIdx] as HotbarSlot.Food
+            list[existingIdx] = existing.copy(count = (existing.count + amount).coerceAtMost(64))
+        } else {
+            val emptyFoodIdx = (0..7).firstOrNull { idx ->
+                val s = list[idx]
+                s is HotbarSlot.Food && s.count <= 0
+            } ?: 6
+            list[emptyFoodIdx] = HotbarSlot.Food(food, amount)
+        }
+    }
+
+    private fun awardXp(points: Int) {
+        val w = _activeWorld.value ?: return
+        _activeWorld.value = w.copy(xpPoints = (w.xpPoints + points).coerceAtMost(9999))
+    }
+
+    fun onHungerTick() {
+        val w = _activeWorld.value ?: return
+        if (w.gameMode != GameMode.SURVIVAL || w.difficulty == Difficulty.PEACEFUL) return
+        if (w.hunger >= 18 && w.health < 20) {
+            _activeWorld.value = w.copy(
+                health = (w.health + 1).coerceAtMost(20),
+                hunger = (w.hunger - 1).coerceAtLeast(0)
+            )
+        } else if (w.hunger > 0) {
+            _activeWorld.value = w.copy(hunger = (w.hunger - 1).coerceAtLeast(0))
+        } else if (w.difficulty == Difficulty.HARD && w.health > 1) {
+            applyDamage(1, "Starved in Survival mode.")
+        }
     }
 
     fun openCommands() {
@@ -271,6 +425,15 @@ class YcpeViewModel(
         )
     }
 
+    fun setDayNight(isDay: Boolean) {
+        val w = _activeWorld.value ?: return
+        if (w.isDay == isDay) return
+        _activeWorld.value = w.copy(
+            isDay = isDay,
+            dayCount = if (isDay) w.dayCount + 1 else w.dayCount
+        )
+    }
+
     fun toggleSoundQuick() {
         val current = settings.value
         updateSettings(current.copy(soundEnabled = !current.soundEnabled))
@@ -283,12 +446,13 @@ class YcpeViewModel(
         _activeWorld.value = w.copy(gameMode = nextMode)
     }
 
-    fun applyDamage(amount: Int) {
+    fun applyDamage(amount: Int, reason: String = "Fell from a high place.") {
         if (amount <= 0) return
         val w = _activeWorld.value ?: return
         if (w.gameMode != GameMode.SURVIVAL || w.difficulty == Difficulty.PEACEFUL) return
         val nextHealth = (w.health - amount).coerceAtLeast(0)
         soundManager.playHurt()
+        _deathReason.value = reason
         _activeWorld.value = w.copy(health = nextHealth)
     }
 
@@ -298,6 +462,7 @@ class YcpeViewModel(
         val vWorld = _voxelWorld.value ?: return
         val safeY = vWorld.findSurfaceY(0, 4) + 1.2f
         _activeWorld.value = w.copy(health = 20, hunger = 20)
+        _deathReason.value = "Fell from a high place."
         _kinematics.value = _kinematics.value.copy(
             x = 0.5f,
             y = safeY,
@@ -311,6 +476,10 @@ class YcpeViewModel(
         )
         _teleportNonce.value++
         showTransientStatus("Respawned at spawn")
+    }
+
+    fun acknowledgeSummon() {
+        _summonRequest.value = null
     }
 
     fun executeCommand(raw: String) {
@@ -346,6 +515,56 @@ class YcpeViewModel(
                 _teleportNonce.value++
                 "Teleported to spawn"
             }
+            cmd.startsWith("/summon") -> {
+                val kind = when {
+                    cmd.contains("pig") -> MobKind.PIG
+                    cmd.contains("cow") -> MobKind.COW
+                    cmd.contains("sheep") -> MobKind.SHEEP
+                    cmd.contains("zombie") -> MobKind.ZOMBIE
+                    cmd.contains("creeper") -> MobKind.CREEPER
+                    cmd.contains("skeleton") -> MobKind.SKELETON
+                    else -> null
+                }
+                if (kind != null) {
+                    summonCounter++
+                    _summonRequest.value = SummonRequest(summonCounter, kind)
+                    "Summoned ${kind.displayName}"
+                } else {
+                    "Try: /summon pig|cow|sheep|zombie|creeper|skeleton"
+                }
+            }
+            cmd.startsWith("/give") -> {
+                when {
+                    cmd.contains("tnt") -> {
+                        equipBlockInActiveSlot(BlockType.TNT, 16)
+                        "Gave 16 TNT"
+                    }
+                    cmd.contains("glow") -> {
+                        equipBlockInActiveSlot(BlockType.GLOWSTONE, 16)
+                        "Gave 16 Glowstone"
+                    }
+                    cmd.contains("diamond") -> {
+                        equipBlockInActiveSlot(BlockType.DIAMOND_ORE, 16)
+                        "Gave 16 Diamond Ore"
+                    }
+                    cmd.contains("craft") -> {
+                        equipBlockInActiveSlot(BlockType.CRAFTING_TABLE, 4)
+                        "Gave 4 Crafting Tables"
+                    }
+                    cmd.contains("steak") || cmd.contains("beef") -> {
+                        equipFoodInActiveSlot(FoodType.COOKED_BEEF, 12)
+                        "Gave 12 Steak"
+                    }
+                    cmd.contains("apple") -> {
+                        equipFoodInActiveSlot(FoodType.APPLE, 12)
+                        "Gave 12 Apples"
+                    }
+                    else -> {
+                        equipBlockInActiveSlot(BlockType.TORCH_BLOCK, 16)
+                        "Gave 16 Glow Lanterns"
+                    }
+                }
+            }
             else -> "Unknown command: $raw"
         }
         _showCommands.value = false
@@ -364,13 +583,13 @@ class YcpeViewModel(
 
     companion object {
         private fun defaultHotbar(): List<HotbarSlot> = listOf(
-            HotbarSlot.Block(BlockType.GRASS, 64),
-            HotbarSlot.Block(BlockType.STONE, 64),
-            HotbarSlot.Block(BlockType.PLANKS, 48),
-            HotbarSlot.Block(BlockType.BRICK, 32),
+            HotbarSlot.Block(BlockType.GRASS, 32),
+            HotbarSlot.Block(BlockType.STONE, 32),
+            HotbarSlot.Block(BlockType.PLANKS, 24),
+            HotbarSlot.Block(BlockType.TNT, 8),
             HotbarSlot.Tool(ToolType.PICKAXE),
             HotbarSlot.Tool(ToolType.SWORD),
-            HotbarSlot.Block(BlockType.GLASS, 24),
+            HotbarSlot.Food(FoodType.COOKED_BEEF, 6),
             HotbarSlot.Block(BlockType.TORCH_BLOCK, 16),
             HotbarSlot.InventoryMore
         )

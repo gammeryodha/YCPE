@@ -24,7 +24,8 @@ data class PlayerKinematics(
     val pitch: Float,
     val onGround: Boolean,
     val fallPeakY: Float = y,
-    val lastFallDamage: Int = 0
+    val lastFallDamage: Int = 0,
+    val isInWater: Boolean = false
 )
 
 object VoxelPhysics {
@@ -47,17 +48,27 @@ object VoxelPhysics {
         descendPressed: Boolean = false,
         isCreative: Boolean,
         autoJump: Boolean,
-        dt: Float
+        dt: Float,
+        impulseX: Float = 0f,
+        impulseZ: Float = 0f
     ): PlayerKinematics {
         val clampedDt = dt.coerceIn(0f, 0.05f)
         val sinYaw = sin(state.yaw)
         val cosYaw = cos(state.yaw)
 
+        val inWater = world.getBlock(
+            floor(state.x.toDouble()).toInt(),
+            floor(state.y.toDouble()).toInt(),
+            floor(state.z.toDouble()).toInt()
+        ) == BlockType.WATER
+
+        val speedScale = if (inWater && !isCreative) 0.62f else 1.0f
+
         // Forward points toward (-sinYaw, 0, -cosYaw)
         val wishX = (-sinYaw * forwardInput + cosYaw * strafeInput)
         val wishZ = (-cosYaw * forwardInput - sinYaw * strafeInput)
-        val moveX = wishX * MOVE_SPEED * clampedDt
-        val moveZ = wishZ * MOVE_SPEED * clampedDt
+        val moveX = wishX * MOVE_SPEED * speedScale * clampedDt + impulseX * clampedDt
+        val moveZ = wishZ * MOVE_SPEED * speedScale * clampedDt + impulseZ * clampedDt
 
         var nx = state.x
         var ny = state.y
@@ -117,19 +128,19 @@ object VoxelPhysics {
                 fallPeakY = maxOf(fallPeakY, ny)
             }
 
-            if (jumpPressed && onGround) {
-                vy = JUMP_VELOCITY
-                onGround = false
+            if (inWater) {
+                // Swimming buoyancy & smooth upward paddling
+                vy = if (jumpPressed) 3.8f else (vy - 5.5f * clampedDt).coerceAtLeast(-2.2f)
                 fallPeakY = ny
+            } else {
+                if (jumpPressed && onGround) {
+                    vy = JUMP_VELOCITY
+                    onGround = false
+                    fallPeakY = ny
+                }
+                vy += GRAVITY * clampedDt
             }
-            vy += GRAVITY * clampedDt
             val tryY = ny + vy * clampedDt
-
-            val inWater = world.getBlock(
-                floor(nx.toDouble()).toInt(),
-                floor(ny.toDouble()).toInt(),
-                floor(nz.toDouble()).toInt()
-            ) == BlockType.WATER
 
             if (vy <= 0f) {
                 if (collides(world, nx, tryY, nz)) {
@@ -168,10 +179,17 @@ object VoxelPhysics {
                     vy = 0f,
                     onGround = false,
                     fallPeakY = safeY,
-                    lastFallDamage = 8 // 4 hearts void penalty
+                    lastFallDamage = 8,
+                    isInWater = false
                 )
             }
         }
+
+        val eyeInWater = world.getBlock(
+            floor(nx.toDouble()).toInt(),
+            floor((ny + EYE_HEIGHT - 0.15f).toDouble()).toInt(),
+            floor(nz.toDouble()).toInt()
+        ) == BlockType.WATER
 
         return state.copy(
             x = nx,
@@ -180,7 +198,8 @@ object VoxelPhysics {
             vy = vy,
             onGround = onGround,
             fallPeakY = fallPeakY,
-            lastFallDamage = fallDamage
+            lastFallDamage = fallDamage,
+            isInWater = eyeInWater || inWater
         )
     }
 

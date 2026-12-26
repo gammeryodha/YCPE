@@ -90,16 +90,38 @@ fun VoxelBlockIcon(
             }
             drawPath(lipL, color = block.sideAccent)
             drawPath(lipR, color = Color(0xFF478F2B))
-        } else if (block == BlockType.EMERALD_ORE) {
+        } else if (block == BlockType.EMERALD_ORE || block == BlockType.DIAMOND_ORE || block == BlockType.IRON_ORE || block == BlockType.COAL_ORE) {
             drawRect(color = block.sideAccent, topLeft = Offset(w * 0.22f, h * 0.52f), size = Size(w * 0.14f, h * 0.14f))
             drawRect(color = block.sideAccent, topLeft = Offset(w * 0.62f, h * 0.58f), size = Size(w * 0.14f, h * 0.14f))
-        } else if (block == BlockType.TORCH_BLOCK) {
+        } else if (block == BlockType.TNT) {
+            drawRect(color = Color(0xFFF0EDE6), topLeft = Offset(w * 0.10f, h * 0.44f), size = Size(w * 0.80f, h * 0.22f))
+        } else if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE) {
             drawRect(color = Color(0xFFFFF9C4), topLeft = Offset(w * 0.36f, h * 0.18f), size = Size(w * 0.28f, h * 0.22f))
         }
 
         drawPath(top, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
         drawPath(left, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
         drawPath(right, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
+    }
+}
+
+@Composable
+fun PixelFoodIcon(
+    foodType: com.example.data.FoodType,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 24.dp
+) {
+    Canvas(modifier = modifier.size(iconSize)) {
+        val u = size.width / 8f
+        if (foodType == com.example.data.FoodType.COOKED_BEEF) {
+            drawRect(Color(0xFF5D2614), Offset(u, 2 * u), Size(6 * u, 4 * u))
+            drawRect(Color(0xFFA94D2B), Offset(1.5f * u, 2.5f * u), Size(5 * u, 3 * u))
+            drawRect(Color(0xFFF2D6B3), Offset(2 * u, 3 * u), Size(1.5f * u, 1.5f * u))
+        } else {
+            drawRect(Color(0xFF4F341D), Offset(3.5f * u, u), Size(u, 1.5f * u))
+            drawRect(Color(0xFFE53935), Offset(1.5f * u, 2 * u), Size(5 * u, 4.5f * u))
+            drawRect(Color(0xFFFF8A80), Offset(2 * u, 2.5f * u), Size(1.2f * u, 1.5f * u))
+        }
     }
 }
 
@@ -112,8 +134,8 @@ fun PixelToolIcon(
     Canvas(modifier = modifier.size(iconSize)) {
         val u = size.width / 8f
         val wood = Color(0xFF8C5B32)
-        val metal = if (toolType == ToolType.SWORD) Color(0xFF39E68B) else Color(0xFFD5DCE2)
-        val metalDark = if (toolType == ToolType.SWORD) Color(0xFF1A9D58) else Color(0xFF8D969E)
+        val metal = if (toolType == ToolType.SWORD) Color(0xFF42E5EA) else Color(0xFFD5DCE2)
+        val metalDark = if (toolType == ToolType.SWORD) Color(0xFF1A9BA3) else Color(0xFF8D969E)
 
         if (toolType == ToolType.PICKAXE) {
             // Handle
@@ -131,7 +153,7 @@ fun PixelToolIcon(
             drawRect(color = Color(0xFFB58616), topLeft = Offset(2 * u, 5 * u), size = Size(u, u))
             drawRect(color = Color(0xFFE8BC2B), topLeft = Offset(1.5f * u, 4 * u), size = Size(u, u))
             drawRect(color = Color(0xFFE8BC2B), topLeft = Offset(3 * u, 5.5f * u), size = Size(u, u))
-            // Emerald blade
+            // Diamond blade
             for (i in 0..3) {
                 drawRect(color = metal, topLeft = Offset((3 + i) * u, (4 - i) * u), size = Size(u * 1.15f, u * 1.15f))
                 drawRect(color = metalDark, topLeft = Offset((3.4f + i) * u, (4.3f - i) * u), size = Size(u * 0.55f, u * 0.55f))
