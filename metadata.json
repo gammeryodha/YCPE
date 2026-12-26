@@ -1,0 +1,6 @@
+{
+  "name": "YCPE",
+  "description": "YCPE Pocket Edition — a mobile voxel block sandbox game created by Yodha with world creation, local chunk persistence, survival and creative modes, live 3D block building, minimap, pause menu, and custom retro UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

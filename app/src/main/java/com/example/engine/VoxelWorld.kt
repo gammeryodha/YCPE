@@ -1,0 +1,307 @@
+package com.example.engine
+
+import com.example.data.BlockType
+import com.example.data.WorldTemplate
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+const val WORLD_MIN_X = -14
+const val WORLD_MAX_X = 13
+const val WORLD_MIN_Y = 0
+const val WORLD_MAX_Y = 15
+const val WORLD_MIN_Z = -14
+const val WORLD_MAX_Z = 13
+
+const val WORLD_SIZE_X = WORLD_MAX_X - WORLD_MIN_X + 1 // 28
+const val WORLD_SIZE_Y = WORLD_MAX_Y - WORLD_MIN_Y + 1 // 16
+const val WORLD_SIZE_Z = WORLD_MAX_Z - WORLD_MIN_Z + 1 // 28
+
+/**
+ * Deterministic voxel chunk world with compact delta serialization for Room persistence.
+ */
+class VoxelWorld(
+    val seed: String,
+    val template: WorldTemplate,
+    initialDeltasRaw: String = ""
+) {
+    private val blocks = IntArray(WORLD_SIZE_X * WORLD_SIZE_Y * WORLD_SIZE_Z)
+    private val deltas = LinkedHashMap<Int, Int>()
+    private val seedHash: Long = seed.fold(1125899906842597L) { acc, c -> acc * 31L + c.code }
+
+    var version: Int = 0
+        private set
+
+    init {
+        generateBaseTerrain()
+        applyDeltasRaw(initialDeltasRaw)
+    }
+
+    private fun index(x: Int, y: Int, z: Int): Int {
+        val lx = x - WORLD_MIN_X
+        val ly = y - WORLD_MIN_Y
+        val lz = z - WORLD_MIN_Z
+        return (ly * WORLD_SIZE_Z + lz) * WORLD_SIZE_X + lx
+    }
+
+    fun inBounds(x: Int, y: Int, z: Int): Boolean {
+        return x in WORLD_MIN_X..WORLD_MAX_X &&
+            y in WORLD_MIN_Y..WORLD_MAX_Y &&
+            z in WORLD_MIN_Z..WORLD_MAX_Z
+    }
+
+    fun getBlock(x: Int, y: Int, z: Int): BlockType {
+        if (!inBounds(x, y, z)) return BlockType.AIR
+        return BlockType.fromId(blocks[index(x, y, z)])
+    }
+
+    fun setBlock(x: Int, y: Int, z: Int, type: BlockType, recordDelta: Boolean = true): Boolean {
+        if (!inBounds(x, y, z)) return false
+        val idx = index(x, y, z)
+        if (blocks[idx] == type.id) return false
+        blocks[idx] = type.id
+        if (recordDelta) {
+            deltas[idx] = type.id
+        }
+        version++
+        return true
+    }
+
+    fun getDeltaCount(): Int = deltas.size
+
+    fun serializeDeltas(): String {
+        if (deltas.isEmpty()) return ""
+        return deltas.entries.joinToString(";") { (idx, blockId) -> "$idx:$blockId" }
+    }
+
+    private fun applyDeltasRaw(raw: String) {
+        if (raw.isBlank()) return
+        raw.split(';').forEach { token ->
+            val parts = token.split(':')
+            if (parts.size == 2) {
+                val idx = parts[0].toIntOrNull()
+                val blockId = parts[1].toIntOrNull()
+                if (idx != null && blockId != null && idx in blocks.indices) {
+                    blocks[idx] = blockId
+                    deltas[idx] = blockId
+                }
+            }
+        }
+    }
+
+    fun findSurfaceY(x: Int, z: Int): Int {
+        for (y in WORLD_MAX_Y downTo WORLD_MIN_Y) {
+            if (getBlock(x, y, z).isSolid) return y
+        }
+        return 4
+    }
+
+    private fun hash2(x: Int, z: Int): Int {
+        var h = (x * 374761393L) xor (z * 668265263L) xor seedHash
+        h = (h xor (h ushr 13)) * 1274126177L
+        return ((h xor (h ushr 16)) and 0x7FFFFFFFL).toInt()
+    }
+
+    private fun terrainHeight(x: Int, z: Int): Int {
+        val phase = ((seedHash and 0xFFL).toFloat()) * 0.05f
+        val h1 = sin((x * 0.24f) + phase) * cos((z * 0.24f) - phase)
+        val h2 = sin((x + z) * 0.16f + phase) * 0.5f
+        return (4.4f + h1 * 1.8f + h2 * 1.1f).toInt().coerceIn(2, 8)
+    }
+
+    private fun generateBaseTerrain() {
+        blocks.fill(BlockType.AIR.id)
+        when (template) {
+            WorldTemplate.VALLEY -> generateValley()
+            WorldTemplate.CASTLE -> generateCastle()
+            WorldTemplate.SKYBLOCK -> generateSkyblock()
+            WorldTemplate.PLAINS -> generatePlains()
+        }
+    }
+
+    private fun generateValley() {
+        val waterLevel = 3
+        for (x in WORLD_MIN_X..WORLD_MAX_X) {
+            for (z in WORLD_MIN_Z..WORLD_MAX_Z) {
+                val h = terrainHeight(x, z)
+                for (y in 0..h) {
+                    val b = when {
+                        y == 0 -> BlockType.BEDROCK
+                        y == h && h <= waterLevel -> BlockType.SAND
+                        y == h -> BlockType.GRASS
+                        y >= h - 1 -> BlockType.DIRT
+                        y <= 2 && hash2(x + y * 13, z - y * 7) % 14 == 0 -> BlockType.EMERALD_ORE
+                        else -> BlockType.STONE
+                    }
+                    setBlock(x, y, z, b, false)
+                }
+                if (h < waterLevel) {
+                    for (y in (h + 1)..waterLevel) {
+                        setBlock(x, y, z, BlockType.WATER, false)
+                    }
+                }
+            }
+        }
+        // Scenic oak trees matching Figma landscape
+        val treeSpots = listOf(-6 to -4, 5 to -5, -8 to 4, 7 to 3, 1 to -9, -2 to -7, 9 to -2)
+        for ((tx, tz) in treeSpots) {
+            val ground = findSurfaceY(tx, tz)
+            if (getBlock(tx, ground, tz) == BlockType.GRASS) {
+                placeTree(tx, ground + 1, tz, 4 + (hash2(tx, tz) % 2))
+            }
+        }
+        // Starter stone/plank camp monument in front of spawn
+        for (dx in -1..1) {
+            setBlock(dx, findSurfaceY(dx, 1) + 1, 1, BlockType.COBBLESTONE, false)
+        }
+        setBlock(-1, findSurfaceY(-1, 1) + 1, 1, BlockType.TORCH_BLOCK, false)
+        setBlock(1, findSurfaceY(1, 1) + 1, 1, BlockType.PLANKS, false)
+    }
+
+    private fun generatePlains() {
+        for (x in WORLD_MIN_X..WORLD_MAX_X) {
+            for (z in WORLD_MIN_Z..WORLD_MAX_Z) {
+                for (y in 0..4) {
+                    val b = when {
+                        y == 0 -> BlockType.BEDROCK
+                        y == 4 -> BlockType.GRASS
+                        y == 3 -> BlockType.DIRT
+                        else -> BlockType.STONE
+                    }
+                    setBlock(x, y, z, b, false)
+                }
+            }
+        }
+        placeTree(-5, 5, -4, 4)
+        placeTree(5, 5, -5, 5)
+        placeTree(0, 5, -8, 4)
+        // Small welcome arch
+        for (y in 5..7) {
+            setBlock(-2, y, 0, BlockType.PLANKS, false)
+            setBlock(2, y, 0, BlockType.PLANKS, false)
+        }
+        for (x in -2..2) {
+            setBlock(x, 8, 0, BlockType.WOOD_LOG, false)
+        }
+        setBlock(-2, 8, 0, BlockType.TORCH_BLOCK, false)
+        setBlock(2, 8, 0, BlockType.TORCH_BLOCK, false)
+    }
+
+    private fun generateCastle() {
+        // Flat meadow base
+        for (x in WORLD_MIN_X..WORLD_MAX_X) {
+            for (z in WORLD_MIN_Z..WORLD_MAX_Z) {
+                for (y in 0..4) {
+                    val b = when {
+                        y == 0 -> BlockType.BEDROCK
+                        y == 4 && abs(x) <= 7 && abs(z) <= 7 -> BlockType.COBBLESTONE
+                        y == 4 -> BlockType.GRASS
+                        y == 3 -> BlockType.DIRT
+                        else -> BlockType.STONE
+                    }
+                    setBlock(x, y, z, b, false)
+                }
+            }
+        }
+        // Castle curtain walls & corner towers
+        for (x in -6..6) {
+            for (y in 5..8) {
+                val isGate = x in -1..1 && y <= 6
+                if (!isGate) setBlock(x, y, 5, BlockType.STONE, false)
+                setBlock(x, y, -6, BlockType.STONE, false)
+            }
+            if (x % 2 == 0) {
+                setBlock(x, 9, 5, BlockType.COBBLESTONE, false)
+                setBlock(x, 9, -6, BlockType.COBBLESTONE, false)
+            }
+        }
+        for (z in -6..5) {
+            for (y in 5..8) {
+                setBlock(-6, y, z, BlockType.STONE, false)
+                setBlock(6, y, z, BlockType.STONE, false)
+            }
+            if (z % 2 == 0) {
+                setBlock(-6, 9, z, BlockType.COBBLESTONE, false)
+                setBlock(6, 9, z, BlockType.COBBLESTONE, false)
+            }
+        }
+        // Four corner turrets with gold & lanterns
+        val corners = listOf(-6 to 5, 6 to 5, -6 to -6, 6 to -6)
+        for ((cx, cz) in corners) {
+            for (y in 5..11) {
+                setBlock(cx, y, cz, BlockType.BRICK, false)
+            }
+            setBlock(cx, 12, cz, BlockType.TORCH_BLOCK, false)
+        }
+        // Inner keep & emerald fountain
+        for (x in -2..2) {
+            for (z in -3..1) {
+                setBlock(x, 4, z, BlockType.PLANKS, false)
+            }
+        }
+        setBlock(0, 5, -1, BlockType.EMERALD_ORE, false)
+        setBlock(0, 6, -1, BlockType.GOLD_BLOCK, false)
+        setBlock(-1, 5, -1, BlockType.WATER, false)
+        setBlock(1, 5, -1, BlockType.WATER, false)
+        // Gate torches
+        setBlock(-2, 7, 6, BlockType.TORCH_BLOCK, false)
+        setBlock(2, 7, 6, BlockType.TORCH_BLOCK, false)
+        // Outside trees
+        placeTree(-10, 5, 3, 4)
+        placeTree(10, 5, -2, 5)
+    }
+
+    private fun generateSkyblock() {
+        // Classic floating L-shaped grass island in the sky
+        for (x in -4..4) {
+            for (z in -4..3) {
+                val dist = abs(x) + abs(z)
+                if (dist <= 6) {
+                    setBlock(x, 6, z, BlockType.GRASS, false)
+                    setBlock(x, 5, z, BlockType.DIRT, false)
+                    if (dist <= 4) {
+                        setBlock(x, 4, z, BlockType.STONE, false)
+                    }
+                    if (dist <= 2) {
+                        setBlock(x, 3, z, BlockType.COBBLESTONE, false)
+                    }
+                }
+            }
+        }
+        setBlock(0, 6, -1, BlockType.WATER, false)
+        setBlock(1, 6, -1, BlockType.WATER, false)
+        setBlock(0, 3, 0, BlockType.EMERALD_ORE, false)
+        setBlock(-2, 7, -2, BlockType.TORCH_BLOCK, false)
+        placeTree(2, 7, -2, 4)
+        // Distant tiny satellite island with gold treasure
+        for (x in -1..1) {
+            for (z in -11..-9) {
+                setBlock(x, 7, z, BlockType.SAND, false)
+                setBlock(x, 6, z, BlockType.STONE, false)
+            }
+        }
+        setBlock(0, 8, -10, BlockType.GOLD_BLOCK, false)
+        setBlock(0, 9, -10, BlockType.TORCH_BLOCK, false)
+    }
+
+    private fun placeTree(x: Int, baseY: Int, z: Int, trunkHeight: Int) {
+        for (y in baseY until (baseY + trunkHeight).coerceAtMost(WORLD_MAX_Y)) {
+            setBlock(x, y, z, BlockType.WOOD_LOG, false)
+        }
+        val topY = baseY + trunkHeight - 1
+        for (dy in -1..2) {
+            val radius = if (dy >= 1) 1 else 2
+            for (dx in -radius..radius) {
+                for (dz in -radius..radius) {
+                    val ly = topY + dy
+                    if (ly !in WORLD_MIN_Y..WORLD_MAX_Y) continue
+                    if (abs(dx) == radius && abs(dz) == radius && dy >= 0) continue
+                    if (dx == 0 && dz == 0 && dy <= 0) continue
+                    if (getBlock(x + dx, ly, z + dz) == BlockType.AIR) {
+                        setBlock(x + dx, ly, z + dz, BlockType.LEAVES, false)
+                    }
+                }
+            }
+        }
+    }
+}

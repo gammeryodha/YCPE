@@ -1,0 +1,93 @@
+package com.example.engine
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
+
+/**
+ * Lightweight procedural retro PCM sound generator (no external audio files needed).
+ */
+class SoundManager {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var enabled: Boolean = true
+
+    fun playClick() {
+        if (!enabled) return
+        playTone(startHz = 560f, endHz = 420f, durationMs = 45, volume = 0.16f)
+    }
+
+    fun playBreakBlock() {
+        if (!enabled) return
+        playTone(startHz = 260f, endHz = 95f, durationMs = 95, volume = 0.24f, noisy = true)
+    }
+
+    fun playPlaceBlock() {
+        if (!enabled) return
+        playTone(startHz = 180f, endHz = 340f, durationMs = 70, volume = 0.22f)
+    }
+
+    fun playWorldReady() {
+        if (!enabled) return
+        playTone(startHz = 392f, endHz = 587f, durationMs = 150, volume = 0.18f)
+    }
+
+    private fun playTone(
+        startHz: Float,
+        endHz: Float,
+        durationMs: Int,
+        volume: Float,
+        noisy: Boolean = false
+    ) {
+        scope.launch {
+            runCatching {
+                val sampleRate = 22050
+                val count = (sampleRate * durationMs) / 1000
+                val samples = ShortArray(count)
+                var phase = 0.0
+                var noiseSeed = 1234567
+                for (i in 0 until count) {
+                    val t = i.toFloat() / count.coerceAtLeast(1)
+                    val freq = startHz + (endHz - startHz) * t
+                    phase += 2.0 * PI * freq / sampleRate
+                    val env = (1f - t) * (1f - t)
+                    val wave = if (noisy) {
+                        noiseSeed = noiseSeed * 1664525 + 1013904223
+                        val n = ((noiseSeed ushr 16) and 0xFFFF) / 32768f - 1f
+                        (sin(phase).toFloat() * 0.45f + n * 0.55f)
+                    } else {
+                        if (sin(phase) >= 0) 0.7f else -0.7f // Crisp retro square wave
+                    }
+                    samples[i] = (wave * env * volume * Short.MAX_VALUE).toInt().toShort()
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(samples.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(samples, 0, samples.size)
+                track.play()
+                Thread.sleep(durationMs.toLong() + 40L)
+                track.stop()
+                track.release()
+            }
+        }
+    }
+}
