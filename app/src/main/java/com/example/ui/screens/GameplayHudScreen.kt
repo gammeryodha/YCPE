@@ -75,6 +75,9 @@ import com.example.ui.components.PixelHeartsRow
 import com.example.ui.components.PixelHungerRow
 import com.example.ui.components.PixelToolIcon
 import com.example.ui.components.VoxelBlockIcon
+import com.example.ui.components.YcpeBeveledButton
+import com.example.ui.components.YcpeButtonVariant
+import com.example.ui.components.YcpePanel
 import com.example.ui.theme.HotbarBg
 import com.example.ui.theme.HotbarBorderActive
 import com.example.ui.theme.HotbarBorderInactive
@@ -83,6 +86,7 @@ import com.example.ui.theme.PixelDisplayFamily
 import com.example.ui.theme.YcpeGreen
 import com.example.ui.theme.YcpeGreenHighlight
 import com.example.ui.theme.YcpePanelBg
+import com.example.ui.theme.YcpeRed
 import com.example.ui.theme.YcpeTextPrimary
 import com.example.ui.theme.YcpeTextSecondary
 import kotlin.math.cos
@@ -109,13 +113,17 @@ fun GameplayHudScreen(
     statusMessage: String?,
     externalKinematics: PlayerKinematics,
     teleportNonce: Int,
-    onSyncKinematics: (PlayerKinematics) -> Unit
+    onSyncKinematics: (PlayerKinematics) -> Unit,
+    onFallDamage: (Int) -> Unit,
+    onRespawn: () -> Unit,
+    onExitToMenu: () -> Unit
 ) {
     var kinematics by remember(world.id, teleportNonce) {
         mutableStateOf(externalKinematics)
     }
+    val isDead = world.gameMode == GameMode.SURVIVAL && world.health <= 0
 
-    BackHandler(enabled = !isPaused) { onPause(kinematics) }
+    BackHandler(enabled = !isPaused && !isDead) { onPause(kinematics) }
 
     // Input flags held continuously while pressed
     var moveForward by remember { mutableStateOf(false) }
@@ -123,11 +131,13 @@ fun GameplayHudScreen(
     var moveLeft by remember { mutableStateOf(false) }
     var moveRight by remember { mutableStateOf(false) }
     var jumpHeld by remember { mutableStateOf(false) }
+    var descendHeld by remember { mutableStateOf(false) }
 
     // Visual animation state
     var cloudTime by remember { mutableFloatStateOf(0f) }
     var walkBob by remember { mutableFloatStateOf(0f) }
     var swingProgress by remember { mutableFloatStateOf(0f) }
+    var hurtFlash by remember { mutableFloatStateOf(0f) }
     var frameTick by remember { mutableIntStateOf(0) }
     val particles = remember { mutableStateListOf<BlockParticle>() }
 
@@ -177,16 +187,30 @@ fun GameplayHudScreen(
                     }
                 }
 
-                kinematics = VoxelPhysics.stepPlayer(
-                    world = voxelWorld,
-                    state = kinematics,
-                    forwardInput = fwd,
-                    strafeInput = strafe,
-                    jumpPressed = jumpHeld,
-                    isCreative = world.gameMode == GameMode.CREATIVE,
-                    autoJump = settings.autoJump,
-                    dt = dt
-                )
+                if (hurtFlash > 0f) {
+                    hurtFlash = (hurtFlash - dt * 2.6f).coerceAtLeast(0f)
+                }
+
+                if (!isDead) {
+                    val stepped = VoxelPhysics.stepPlayer(
+                        world = voxelWorld,
+                        state = kinematics,
+                        forwardInput = fwd,
+                        strafeInput = strafe,
+                        jumpPressed = jumpHeld,
+                        descendPressed = descendHeld,
+                        isCreative = world.gameMode == GameMode.CREATIVE,
+                        autoJump = settings.autoJump,
+                        dt = dt
+                    )
+                    if (stepped.lastFallDamage > 0) {
+                        hurtFlash = 0.65f
+                        onFallDamage(stepped.lastFallDamage)
+                        kinematics = stepped.copy(lastFallDamage = 0)
+                    } else {
+                        kinematics = stepped
+                    }
+                }
                 frameTick++
             }
         }
@@ -264,9 +288,9 @@ fun GameplayHudScreen(
                     if (isPaused) return@pointerInput
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        val sens = 0.0048f * settings.touchSensitivity
+                        val sens = 0.0058f * settings.touchSensitivity
                         val nextYaw = VoxelRenderer.normalizeYaw(kinematics.yaw - dragAmount.x * sens)
-                        val nextPitch = (kinematics.pitch - dragAmount.y * sens).coerceIn(-1.15f, 1.15f)
+                        val nextPitch = (kinematics.pitch - dragAmount.y * sens).coerceIn(-1.55f, 1.55f)
                         kinematics = kinematics.copy(yaw = nextYaw, pitch = nextPitch)
                     }
                 }
@@ -511,14 +535,94 @@ fun GameplayHudScreen(
                         tag = "hud_place_button"
                     )
                 }
-                HoldablePadButton(
-                    icon = Icons.Filled.KeyboardArrowUp,
-                    label = if (world.gameMode == GameMode.CREATIVE) "FLY" else "JUMP",
-                    contentDescription = stringResource(R.string.cd_jump),
-                    onPressChange = { jumpHeld = it },
-                    widthDp = 102,
-                    tag = "hud_jump_button"
-                )
+                if (world.gameMode == GameMode.CREATIVE) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HoldablePadButton(
+                            icon = Icons.Filled.KeyboardArrowDown,
+                            label = "DOWN",
+                            contentDescription = "Fly down",
+                            onPressChange = { descendHeld = it },
+                            widthDp = 76,
+                            tag = "hud_fly_down_button"
+                        )
+                        HoldablePadButton(
+                            icon = Icons.Filled.KeyboardArrowUp,
+                            label = "UP",
+                            contentDescription = stringResource(R.string.cd_jump),
+                            onPressChange = { jumpHeld = it },
+                            widthDp = 76,
+                            tag = "hud_jump_button"
+                        )
+                    }
+                } else {
+                    HoldablePadButton(
+                        icon = Icons.Filled.KeyboardArrowUp,
+                        label = "JUMP",
+                        contentDescription = stringResource(R.string.cd_jump),
+                        onPressChange = { jumpHeld = it },
+                        widthDp = 102,
+                        tag = "hud_jump_button"
+                    )
+                }
+            }
+        }
+
+        // Red hurt vignette flash on fall damage
+        if (hurtFlash > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(YcpeRed.copy(alpha = (hurtFlash * 0.55f).coerceIn(0f, 0.45f)))
+            )
+        }
+
+        // YOU DIED! Respawn Overlay
+        if (isDead) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB3B0909)),
+                contentAlignment = Alignment.Center
+            ) {
+                YcpePanel(modifier = Modifier.width(300.dp)) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "YOU DIED!",
+                            color = YcpeRed,
+                            fontFamily = PixelDisplayFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp
+                        )
+                        Text(
+                            text = "Fell from a high place.",
+                            color = YcpeTextSecondary,
+                            fontFamily = PixelDisplayFamily,
+                            fontSize = 10.sp
+                        )
+                        YcpeBeveledButton(
+                            text = "RESPAWN",
+                            onClick = onRespawn,
+                            variant = YcpeButtonVariant.PRIMARY_GREEN,
+                            fontSize = 13.sp,
+                            height = 48.dp,
+                            modifier = Modifier.width(220.dp),
+                            tag = "death_respawn_button"
+                        )
+                        YcpeBeveledButton(
+                            text = "SAVE & EXIT",
+                            onClick = onExitToMenu,
+                            variant = YcpeButtonVariant.SECONDARY_SLATE,
+                            fontSize = 11.sp,
+                            height = 48.dp,
+                            modifier = Modifier.width(220.dp),
+                            tag = "death_exit_button"
+                        )
+                    }
+                }
             }
         }
     }

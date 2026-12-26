@@ -261,7 +261,7 @@ object VoxelRenderer {
         // Painter's algorithm: farthest first
         facePool.sortByDescending { it.depth }
 
-        val subtleEdge = Color.Black.copy(alpha = if (isDay) 0.16f else 0.28f)
+        val softEdgeAlpha = if (isDay) 0.06f else 0.12f
         for (i in 0 until facePool.size) {
             val face = facePool[i]
             reusedPath.reset()
@@ -273,17 +273,22 @@ object VoxelRenderer {
 
             drawPath(path = reusedPath, color = face.color)
 
-            // Crisp voxel texture details on nearby faces
-            if (face.depth < 12f) {
-                drawFaceDetails(face, reusedPath)
+            // Rich multi-tone surface textures on visible faces
+            if (face.depth < 14.5f) {
+                drawFaceDetails(face, reusedPath, cloudTime)
             }
 
             if (face.isTargeted) {
-                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.20f))
-                drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.85f), style = Stroke(width = 3.2f))
-                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.72f), style = Stroke(width = 1.4f))
-            } else if (face.depth < 11f) {
-                drawPath(path = reusedPath, color = subtleEdge, style = Stroke(width = 0.9f))
+                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.18f))
+                drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.85f), style = Stroke(width = 3.0f))
+                drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.78f), style = Stroke(width = 1.4f))
+            } else if (face.depth < 8.5f && face.block != BlockType.WATER && face.block != BlockType.LEAVES) {
+                // Soft blended seam (much less harsh/blocky than dark cartoon outlines)
+                drawPath(
+                    path = reusedPath,
+                    color = lerp(face.color, Color.Black, 0.25f).copy(alpha = softEdgeAlpha * 1.5f),
+                    style = Stroke(width = 0.7f)
+                )
             }
         }
 
@@ -384,46 +389,164 @@ object VoxelRenderer {
         }
     }
 
-    private fun DrawScope.drawFaceDetails(face: ProjectedFace, path: Path) {
+    private fun DrawScope.drawFaceDetails(face: ProjectedFace, path: Path, time: Float) {
+        val lightTone = lerp(face.color, Color.White, 0.14f)
+        val darkTone = lerp(face.color, Color.Black, 0.16f)
+        val deepTone = lerp(face.color, Color.Black, 0.26f)
+        val near = face.depth < 9.5f
+
         when (face.block) {
             BlockType.GRASS -> {
-                if (face.faceKind == 1) {
-                    // Grass lip hanging down top 24% of dirt side face
-                    path.reset()
-                    val t = 0.24f
-                    path.moveTo(face.x3, face.y3)
-                    path.lineTo(face.x2, face.y2)
-                    path.lineTo(lerpF(face.x2, face.x1, t), lerpF(face.y2, face.y1, t))
-                    path.lineTo(lerpF(face.x3, face.x0, t), lerpF(face.y3, face.y0, t))
-                    path.close()
-                    drawPath(path, color = face.accent)
+                if (face.faceKind == 0) {
+                    // Soft mottled meadow grass tufts & sunlit blades
+                    drawQuadSub(path, face, 0.08f, 0.10f, 0.42f, 0.36f, lightTone.copy(alpha = 0.55f))
+                    drawQuadSub(path, face, 0.56f, 0.18f, 0.88f, 0.48f, darkTone.copy(alpha = 0.50f))
+                    drawQuadSub(path, face, 0.18f, 0.58f, 0.54f, 0.86f, darkTone.copy(alpha = 0.42f))
+                    drawQuadSub(path, face, 0.62f, 0.64f, 0.92f, 0.90f, lightTone.copy(alpha = 0.45f))
+                    if (near) {
+                        drawQuadSub(path, face, 0.44f, 0.38f, 0.54f, 0.50f, Color(0xFF9BE86D).copy(alpha = 0.55f))
+                        drawQuadSub(path, face, 0.12f, 0.72f, 0.22f, 0.80f, Color(0xFF4C9B2E).copy(alpha = 0.55f))
+                    }
+                } else if (face.faceKind == 1) {
+                    // Organic ragged grass overhang blades dipping into rich layered soil
+                    drawQuadSub(path, face, 0.0f, 0.76f, 1.0f, 1.0f, face.accent)
+                    drawQuadSub(path, face, 0.06f, 0.66f, 0.24f, 0.78f, face.accent)
+                    drawQuadSub(path, face, 0.36f, 0.62f, 0.58f, 0.78f, face.accent)
+                    drawQuadSub(path, face, 0.72f, 0.68f, 0.90f, 0.78f, face.accent)
+                    // Top rim highlight along grass blade ridge
+                    drawLineSub(face, 0.0f, 0.96f, 1.0f, 0.96f, Color(0xFF95E663).copy(alpha = 0.55f), 2.0f)
+                    // Soil loam pebbles & subtle bottom ambient shadow
+                    drawQuadSub(path, face, 0.14f, 0.32f, 0.34f, 0.48f, darkTone.copy(alpha = 0.55f))
+                    drawQuadSub(path, face, 0.58f, 0.22f, 0.80f, 0.38f, lightTone.copy(alpha = 0.38f))
+                    drawQuadSub(path, face, 0.0f, 0.0f, 1.0f, 0.18f, deepTone.copy(alpha = 0.35f))
                 }
             }
-            BlockType.EMERALD_ORE -> {
-                if (face.faceKind == 1) {
-                    drawQuadSub(path, face, 0.22f, 0.25f, 0.40f, 0.44f, face.accent)
-                    drawQuadSub(path, face, 0.58f, 0.52f, 0.78f, 0.72f, face.accent)
-                    drawQuadSub(path, face, 0.30f, 0.68f, 0.46f, 0.82f, face.accent)
+            BlockType.DIRT -> {
+                drawQuadSub(path, face, 0.10f, 0.18f, 0.36f, 0.38f, darkTone.copy(alpha = 0.55f))
+                drawQuadSub(path, face, 0.58f, 0.12f, 0.86f, 0.32f, lightTone.copy(alpha = 0.42f))
+                drawQuadSub(path, face, 0.42f, 0.52f, 0.68f, 0.72f, darkTone.copy(alpha = 0.48f))
+                drawQuadSub(path, face, 0.12f, 0.68f, 0.34f, 0.86f, lightTone.copy(alpha = 0.35f))
+                if (near) {
+                    drawQuadSub(path, face, 0.72f, 0.60f, 0.84f, 0.72f, Color(0xFF8C857E).copy(alpha = 0.45f))
                 }
             }
-            BlockType.GLASS -> {
-                drawQuadSub(path, face, 0.16f, 0.16f, 0.32f, 0.40f, face.accent)
-                drawQuadSub(path, face, 0.65f, 0.60f, 0.82f, 0.80f, face.accent)
-            }
-            BlockType.BRICK -> {
-                if (face.faceKind == 1) {
-                    drawLineSub(face, 0f, 0.5f, 1f, 0.5f, face.accent, 1.5f)
-                    drawLineSub(face, 0.5f, 0f, 0.5f, 0.5f, face.accent, 1.5f)
+            BlockType.STONE -> {
+                // Smooth stratified rock strata & subtle mineral grain
+                drawQuadSub(path, face, 0.0f, 0.62f, 1.0f, 0.84f, lightTone.copy(alpha = 0.26f))
+                drawQuadSub(path, face, 0.0f, 0.20f, 1.0f, 0.42f, darkTone.copy(alpha = 0.28f))
+                drawQuadSub(path, face, 0.14f, 0.44f, 0.44f, 0.56f, lightTone.copy(alpha = 0.32f))
+                drawQuadSub(path, face, 0.56f, 0.08f, 0.84f, 0.18f, deepTone.copy(alpha = 0.32f))
+                if (near) {
+                    drawLineSub(face, 0.18f, 0.72f, 0.54f, 0.66f, deepTone.copy(alpha = 0.35f), 1.4f)
+                    drawLineSub(face, 0.52f, 0.30f, 0.88f, 0.22f, deepTone.copy(alpha = 0.30f), 1.4f)
                 }
+            }
+            BlockType.COBBLESTONE -> {
+                // Rounded interlocking cobbles with mortar shadows
+                val m = deepTone.copy(alpha = 0.55f)
+                drawQuadSub(path, face, 0.04f, 0.54f, 0.44f, 0.94f, lightTone.copy(alpha = 0.45f))
+                drawQuadSub(path, face, 0.50f, 0.56f, 0.96f, 0.92f, darkTone.copy(alpha = 0.35f))
+                drawQuadSub(path, face, 0.06f, 0.06f, 0.54f, 0.48f, darkTone.copy(alpha = 0.38f))
+                drawQuadSub(path, face, 0.60f, 0.08f, 0.94f, 0.46f, lightTone.copy(alpha = 0.40f))
+                drawLineSub(face, 0f, 0.51f, 1f, 0.51f, m, 2.0f)
+                drawLineSub(face, 0.47f, 0.51f, 0.47f, 1f, m, 1.8f)
+                drawLineSub(face, 0.57f, 0f, 0.57f, 0.51f, m, 1.8f)
             }
             BlockType.WOOD_LOG -> {
-                if (face.faceKind == 1) {
-                    drawLineSub(face, 0.28f, 0f, 0.28f, 1f, face.accent, 1.6f)
-                    drawLineSub(face, 0.72f, 0f, 0.72f, 1f, face.accent, 1.6f)
+                if (face.faceKind == 0 || face.faceKind == 2) {
+                    // Concentric oak growth rings
+                    drawQuadSub(path, face, 0.14f, 0.14f, 0.86f, 0.86f, Color(0xFFB88E58).copy(alpha = 0.72f))
+                    drawQuadSub(path, face, 0.28f, 0.28f, 0.72f, 0.72f, Color(0xFF916A3F).copy(alpha = 0.62f))
+                    drawQuadSub(path, face, 0.42f, 0.42f, 0.58f, 0.58f, Color(0xFF6B4B2B).copy(alpha = 0.65f))
+                } else {
+                    // Rich vertical bark furrows
+                    drawLineSub(face, 0.16f, 0f, 0.16f, 1f, face.accent.copy(alpha = 0.68f), 2.2f)
+                    drawLineSub(face, 0.38f, 0.08f, 0.38f, 0.92f, lightTone.copy(alpha = 0.30f), 1.8f)
+                    drawLineSub(face, 0.60f, 0f, 0.60f, 1f, face.accent.copy(alpha = 0.72f), 2.0f)
+                    drawLineSub(face, 0.82f, 0.14f, 0.82f, 0.88f, darkTone.copy(alpha = 0.55f), 2.0f)
                 }
             }
+            BlockType.PLANKS -> {
+                // Smooth horizontal timber boards with subtle wood grain
+                drawQuadSub(path, face, 0f, 0.76f, 1f, 0.98f, lightTone.copy(alpha = 0.32f))
+                drawQuadSub(path, face, 0f, 0.26f, 1f, 0.48f, darkTone.copy(alpha = 0.22f))
+                drawLineSub(face, 0f, 0.25f, 1f, 0.25f, deepTone.copy(alpha = 0.48f), 1.4f)
+                drawLineSub(face, 0f, 0.50f, 1f, 0.50f, deepTone.copy(alpha = 0.48f), 1.4f)
+                drawLineSub(face, 0f, 0.75f, 1f, 0.75f, deepTone.copy(alpha = 0.48f), 1.4f)
+                if (near) {
+                    drawLineSub(face, 0.32f, 0.25f, 0.32f, 0.50f, deepTone.copy(alpha = 0.38f), 1.2f)
+                    drawLineSub(face, 0.68f, 0.50f, 0.68f, 0.75f, deepTone.copy(alpha = 0.38f), 1.2f)
+                }
+            }
+            BlockType.LEAVES -> {
+                // Soft dappled sunlit foliage clusters
+                drawQuadSub(path, face, 0.08f, 0.12f, 0.40f, 0.44f, Color(0xFF285F1B).copy(alpha = 0.52f))
+                drawQuadSub(path, face, 0.48f, 0.06f, 0.86f, 0.38f, Color(0xFF69C445).copy(alpha = 0.45f))
+                drawQuadSub(path, face, 0.22f, 0.52f, 0.58f, 0.88f, Color(0xFF68C242).copy(alpha = 0.40f))
+                drawQuadSub(path, face, 0.64f, 0.58f, 0.92f, 0.88f, Color(0xFF235217).copy(alpha = 0.48f))
+            }
+            BlockType.SAND -> {
+                // Soft wind-rippled desert sand waves
+                drawLineSub(face, 0.06f, 0.72f, 0.94f, 0.66f, lightTone.copy(alpha = 0.55f), 2.2f)
+                drawLineSub(face, 0.08f, 0.42f, 0.92f, 0.36f, darkTone.copy(alpha = 0.32f), 2.2f)
+                drawLineSub(face, 0.12f, 0.16f, 0.88f, 0.20f, lightTone.copy(alpha = 0.45f), 1.8f)
+            }
+            BlockType.WATER -> {
+                // Shimmering animated wave crests
+                val shift = (sin(time * 2.2f) * 0.08f)
+                drawLineSub(face, (0.10f + shift).coerceIn(0f, 1f), 0.72f, (0.55f + shift).coerceIn(0f, 1f), 0.68f, Color.White.copy(alpha = 0.42f), 2.2f)
+                drawLineSub(face, (0.38f - shift).coerceIn(0f, 1f), 0.34f, (0.86f - shift).coerceIn(0f, 1f), 0.30f, Color.White.copy(alpha = 0.35f), 1.8f)
+            }
+            BlockType.GLASS -> {
+                drawLineSub(face, 0.04f, 0.04f, 0.96f, 0.04f, face.accent, 2.0f)
+                drawLineSub(face, 0.04f, 0.96f, 0.96f, 0.96f, face.accent, 2.0f)
+                drawLineSub(face, 0.04f, 0.04f, 0.04f, 0.96f, face.accent, 2.0f)
+                drawLineSub(face, 0.96f, 0.04f, 0.96f, 0.96f, face.accent, 2.0f)
+                drawLineSub(face, 0.18f, 0.20f, 0.42f, 0.48f, Color.White.copy(alpha = 0.65f), 2.4f)
+                drawLineSub(face, 0.60f, 0.54f, 0.78f, 0.76f, Color.White.copy(alpha = 0.55f), 2.0f)
+            }
+            BlockType.BRICK -> {
+                // Running-bond terracotta masonry with tonal variation
+                drawQuadSub(path, face, 0.04f, 0.54f, 0.46f, 0.94f, lightTone.copy(alpha = 0.32f))
+                drawQuadSub(path, face, 0.54f, 0.06f, 0.96f, 0.46f, darkTone.copy(alpha = 0.28f))
+                val mortar = face.accent.copy(alpha = 0.78f)
+                drawLineSub(face, 0f, 0.50f, 1f, 0.50f, mortar, 2.0f)
+                drawLineSub(face, 0.50f, 0.50f, 0.50f, 1f, mortar, 1.8f)
+                drawLineSub(face, 0.25f, 0f, 0.25f, 0.50f, mortar, 1.8f)
+                drawLineSub(face, 0.75f, 0f, 0.75f, 0.50f, mortar, 1.8f)
+            }
+            BlockType.EMERALD_ORE -> {
+                // Faceted glowing emerald veins embedded in textured stone
+                drawQuadSub(path, face, 0f, 0.40f, 1f, 0.65f, darkTone.copy(alpha = 0.22f))
+                drawQuadSub(path, face, 0.18f, 0.22f, 0.38f, 0.44f, face.accent)
+                drawQuadSub(path, face, 0.22f, 0.32f, 0.32f, 0.40f, Color(0xFFB9FFD3))
+                drawQuadSub(path, face, 0.58f, 0.52f, 0.80f, 0.74f, face.accent)
+                drawQuadSub(path, face, 0.62f, 0.62f, 0.72f, 0.70f, Color(0xFFB9FFD3))
+                drawQuadSub(path, face, 0.30f, 0.68f, 0.48f, 0.84f, face.accent)
+            }
+            BlockType.GOLD_BLOCK -> {
+                drawQuadSub(path, face, 0.10f, 0.10f, 0.90f, 0.90f, lightTone.copy(alpha = 0.38f))
+                drawLineSub(face, 0.18f, 0.82f, 0.82f, 0.18f, Color.White.copy(alpha = 0.48f), 2.4f)
+                drawLineSub(face, 0.08f, 0.08f, 0.92f, 0.08f, face.accent, 2.0f)
+                drawLineSub(face, 0.08f, 0.92f, 0.92f, 0.92f, Color(0xFFFFF59D), 2.0f)
+            }
             BlockType.TORCH_BLOCK -> {
-                drawQuadSub(path, face, 0.22f, 0.22f, 0.78f, 0.78f, Color(0xFFFFF8C5))
+                // Warm framed lantern with glowing amber heart
+                drawQuadSub(path, face, 0.10f, 0.10f, 0.90f, 0.90f, Color(0xFFFFD54F))
+                drawQuadSub(path, face, 0.24f, 0.24f, 0.76f, 0.76f, Color(0xFFFFF9C4))
+                drawLineSub(face, 0.06f, 0.06f, 0.94f, 0.06f, face.accent, 2.2f)
+                drawLineSub(face, 0.06f, 0.94f, 0.94f, 0.94f, face.accent, 2.2f)
+                drawLineSub(face, 0.06f, 0.06f, 0.06f, 0.94f, face.accent, 2.2f)
+                drawLineSub(face, 0.94f, 0.06f, 0.94f, 0.94f, face.accent, 2.2f)
+            }
+            BlockType.SNOW -> {
+                drawQuadSub(path, face, 0.08f, 0.56f, 0.62f, 0.88f, Color.White.copy(alpha = 0.65f))
+                drawQuadSub(path, face, 0.36f, 0.12f, 0.92f, 0.44f, Color(0xFFC6DDF2).copy(alpha = 0.45f))
+            }
+            BlockType.BEDROCK -> {
+                drawQuadSub(path, face, 0.08f, 0.18f, 0.42f, 0.50f, Color(0xFF17191C).copy(alpha = 0.72f))
+                drawQuadSub(path, face, 0.54f, 0.44f, 0.88f, 0.78f, Color(0xFF535961).copy(alpha = 0.52f))
+                drawQuadSub(path, face, 0.26f, 0.66f, 0.52f, 0.88f, Color(0xFF101214).copy(alpha = 0.78f))
             }
             else -> Unit
         }

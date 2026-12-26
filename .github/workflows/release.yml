@@ -15,18 +15,13 @@ jobs:
   publish-release:
     name: Publish APK to Releases
     runs-on: ubuntu-latest
-    if: >-
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event != 'pull_request') ||
-      github.event_name == 'workflow_dispatch'
+    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') || github.event_name == 'workflow_dispatch' }}
 
     steps:
       - name: Download APK artifact and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TRIGGER_EVENT: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
           WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.data.BlockType
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
@@ -21,7 +22,9 @@ data class PlayerKinematics(
     val vy: Float,
     val yaw: Float,
     val pitch: Float,
-    val onGround: Boolean
+    val onGround: Boolean,
+    val fallPeakY: Float = y,
+    val lastFallDamage: Int = 0
 )
 
 object VoxelPhysics {
@@ -41,6 +44,7 @@ object VoxelPhysics {
         forwardInput: Float, // -1..1
         strafeInput: Float,  // -1..1
         jumpPressed: Boolean,
+        descendPressed: Boolean = false,
         isCreative: Boolean,
         autoJump: Boolean,
         dt: Float
@@ -79,24 +83,54 @@ object VoxelPhysics {
             ny += 1.02f
         }
 
-        // Vertical jump & gravity
+        var fallPeakY = state.fallPeakY
+        var fallDamage = 0
+
+        // Vertical jump, fly up/down & gravity
         if (isCreative) {
             vy = when {
-                jumpPressed -> 5.2f
+                jumpPressed && !descendPressed -> 5.4f
+                descendPressed && !jumpPressed -> -5.4f
                 else -> 0f
             }
-            val tryY = (ny + vy * clampedDt).coerceIn(1.5f, WORLD_MAX_Y + 3.0f)
-            if (vy >= 0f && !collides(world, nx, tryY, nz)) {
+            val tryY = (ny + vy * clampedDt).coerceIn(1.0f, WORLD_MAX_Y + 4.0f)
+            if (vy > 0f && !collides(world, nx, tryY, nz)) {
                 ny = tryY
+            } else if (vy < 0f) {
+                if (!collides(world, nx, tryY, nz)) {
+                    ny = tryY
+                } else {
+                    ny = floor(ny.toDouble()).toFloat() + 0.001f
+                    while (collides(world, nx, ny, nz) && ny < WORLD_MAX_Y + 2f) {
+                        ny += 0.05f
+                    }
+                    vy = 0f
+                }
             }
             onGround = collides(world, nx, ny - 0.08f, nz)
+            fallPeakY = ny
         } else {
+            val wasOnGround = state.onGround
+            if (wasOnGround) {
+                fallPeakY = ny
+            } else {
+                fallPeakY = maxOf(fallPeakY, ny)
+            }
+
             if (jumpPressed && onGround) {
                 vy = JUMP_VELOCITY
                 onGround = false
+                fallPeakY = ny
             }
             vy += GRAVITY * clampedDt
             val tryY = ny + vy * clampedDt
+
+            val inWater = world.getBlock(
+                floor(nx.toDouble()).toInt(),
+                floor(ny.toDouble()).toInt(),
+                floor(nz.toDouble()).toInt()
+            ) == BlockType.WATER
+
             if (vy <= 0f) {
                 if (collides(world, nx, tryY, nz)) {
                     ny = floor(ny.toDouble()).toFloat() + 0.001f
@@ -104,15 +138,22 @@ object VoxelPhysics {
                     while (collides(world, nx, ny, nz) && ny < WORLD_MAX_Y + 2f) {
                         ny += 0.1f
                     }
+                    val dropDistance = fallPeakY - ny
+                    if (!wasOnGround && !inWater && dropDistance > 3.2f) {
+                        fallDamage = ((dropDistance - 3.0f) * 2.0f).toInt().coerceAtLeast(1)
+                    }
                     vy = 0f
                     onGround = true
+                    fallPeakY = ny
                 } else {
                     ny = tryY
                     onGround = false
+                    if (inWater) fallPeakY = ny
                 }
             } else {
                 if (!collides(world, nx, tryY, nz)) {
                     ny = tryY
+                    fallPeakY = maxOf(fallPeakY, ny)
                 } else {
                     vy = 0f
                 }
@@ -120,7 +161,15 @@ object VoxelPhysics {
             // Rescue if falling below void (e.g. Skyblock)
             if (ny < -4f) {
                 val safeY = world.findSurfaceY(0, 0) + 1.2f
-                return state.copy(x = 0.5f, y = safeY, z = 2.5f, vy = 0f, onGround = false)
+                return state.copy(
+                    x = 0.5f,
+                    y = safeY,
+                    z = 2.5f,
+                    vy = 0f,
+                    onGround = false,
+                    fallPeakY = safeY,
+                    lastFallDamage = 8 // 4 hearts void penalty
+                )
             }
         }
 
@@ -129,7 +178,9 @@ object VoxelPhysics {
             y = ny,
             z = nz,
             vy = vy,
-            onGround = onGround
+            onGround = onGround,
+            fallPeakY = fallPeakY,
+            lastFallDamage = fallDamage
         )
     }
 

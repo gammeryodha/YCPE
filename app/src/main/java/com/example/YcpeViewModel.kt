@@ -283,6 +283,36 @@ class YcpeViewModel(
         _activeWorld.value = w.copy(gameMode = nextMode)
     }
 
+    fun applyDamage(amount: Int) {
+        if (amount <= 0) return
+        val w = _activeWorld.value ?: return
+        if (w.gameMode != GameMode.SURVIVAL || w.difficulty == Difficulty.PEACEFUL) return
+        val nextHealth = (w.health - amount).coerceAtLeast(0)
+        soundManager.playHurt()
+        _activeWorld.value = w.copy(health = nextHealth)
+    }
+
+    fun respawnPlayer() {
+        soundManager.playClick()
+        val w = _activeWorld.value ?: return
+        val vWorld = _voxelWorld.value ?: return
+        val safeY = vWorld.findSurfaceY(0, 4) + 1.2f
+        _activeWorld.value = w.copy(health = 20, hunger = 20)
+        _kinematics.value = _kinematics.value.copy(
+            x = 0.5f,
+            y = safeY,
+            z = 4.5f,
+            vy = 0f,
+            yaw = 0f,
+            pitch = -0.14f,
+            onGround = false,
+            fallPeakY = safeY,
+            lastFallDamage = 0
+        )
+        _teleportNonce.value++
+        showTransientStatus("Respawned at spawn")
+    }
+
     fun executeCommand(raw: String) {
         soundManager.playClick()
         val cmd = raw.trim().lowercase()

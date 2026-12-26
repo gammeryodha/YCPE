@@ -37,6 +37,11 @@ class SoundManager {
         playTone(startHz = 392f, endHz = 587f, durationMs = 150, volume = 0.18f)
     }
 
+    fun playHurt() {
+        if (!enabled) return
+        playTone(startHz = 190f, endHz = 68f, durationMs = 160, volume = 0.30f, noisy = true)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

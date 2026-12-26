@@ -118,7 +118,10 @@ class MainActivity : ComponentActivity() {
                                     statusMessage = statusMessage,
                                     externalKinematics = kinematics,
                                     teleportNonce = teleportNonce,
-                                    onSyncKinematics = viewModel::syncKinematics
+                                    onSyncKinematics = viewModel::syncKinematics,
+                                    onFallDamage = viewModel::applyDamage,
+                                    onRespawn = viewModel::respawnPlayer,
+                                    onExitToMenu = viewModel::triggerSaveAndExit
                                 )
 
                                 if (screen == AppScreen.PAUSE_MENU) {
