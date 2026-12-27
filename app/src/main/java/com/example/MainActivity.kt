@@ -54,7 +54,9 @@ class MainActivity : ComponentActivity() {
                 val showSavedToast by viewModel.showSavedToast.collectAsStateWithLifecycle()
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
                 val showInventory by viewModel.showInventory.collectAsStateWithLifecycle()
+                val inventoryCraftingTab by viewModel.inventoryCraftingTab.collectAsStateWithLifecycle()
                 val showCommands by viewModel.showCommands.collectAsStateWithLifecycle()
+                val isRaining by viewModel.isRaining.collectAsStateWithLifecycle()
                 val hotbar by viewModel.hotbar.collectAsStateWithLifecycle()
                 val selectedSlot by viewModel.selectedSlot.collectAsStateWithLifecycle()
                 val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -112,10 +114,12 @@ class MainActivity : ComponentActivity() {
                                     hotbar = hotbar,
                                     selectedSlotIndex = selectedSlot,
                                     onSelectSlot = viewModel::selectHotbarSlot,
-                                    onOpenInventory = viewModel::openInventory,
+                                    onOpenInventory = { viewModel.openInventory(false) },
+                                    onOpenCrafting = { viewModel.openInventory(true) },
                                     onOpenCommands = viewModel::openCommands,
                                     onPause = viewModel::pauseGame,
                                     isPaused = screen == AppScreen.PAUSE_MENU || showSettings || showInventory || showCommands,
+                                    isRaining = isRaining,
                                     soundManager = viewModel.soundManager,
                                     statusMessage = statusMessage,
                                     deathReason = deathReason,
@@ -128,6 +132,7 @@ class MainActivity : ComponentActivity() {
                                     onMineBlockSuccess = viewModel::collectMinedBlock,
                                     onPlaceBlockSuccess = viewModel::consumePlacedBlock,
                                     onEatFood = viewModel::eatActiveFood,
+                                    onSleepInBed = viewModel::sleepInBed,
                                     onMobKilled = viewModel::onMobKilled,
                                     onHungerTick = viewModel::onHungerTick,
                                     onCycleDayNight = viewModel::setDayNight,
@@ -167,11 +172,16 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Block & Item Inventory Overlay
+                    // Block, Item & Crafting Overlay
                     if (showInventory) {
                         InventoryOverlay(
+                            hotbar = hotbar,
+                            isCreative = activeWorld?.gameMode == com.example.data.GameMode.CREATIVE,
+                            initialCraftingTab = inventoryCraftingTab,
                             onPickBlock = viewModel::equipBlockInActiveSlot,
+                            onPickTool = viewModel::equipToolInActiveSlot,
                             onPickFood = viewModel::equipFoodInActiveSlot,
+                            onCraftRecipe = viewModel::craftRecipe,
                             onDismiss = viewModel::closeInventory
                         )
                     }

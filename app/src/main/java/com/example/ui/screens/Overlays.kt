@@ -7,18 +7,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -47,9 +46,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BlockType
+import com.example.data.CraftingRecipe
 import com.example.data.FoodType
 import com.example.data.GameSettings
+import com.example.data.HotbarSlot
+import com.example.data.MINECRAFT_RECIPES
+import com.example.data.ToolType
 import com.example.ui.components.PixelFoodIcon
+import com.example.ui.components.PixelToolIcon
 import com.example.ui.components.VoxelBlockIcon
 import com.example.ui.components.YcpeBeveledButton
 import com.example.ui.components.YcpeButtonVariant
@@ -62,6 +66,7 @@ import com.example.ui.theme.YcpeCardBg
 import com.example.ui.theme.YcpeGreen
 import com.example.ui.theme.YcpeGreenHighlight
 import com.example.ui.theme.YcpeInputBg
+import com.example.ui.theme.YcpeRedHighlight
 import com.example.ui.theme.YcpeTextMuted
 import com.example.ui.theme.YcpeTextPrimary
 import com.example.ui.theme.YcpeTextSecondary
@@ -135,7 +140,6 @@ fun SettingsOverlay(
                     tagPrefix = "settings_autojump"
                 )
 
-                // Green beveled slider matching YCPE Design System
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -257,50 +261,68 @@ private fun SettingToggleRow(
 }
 
 /**
- * Full Block Inventory Palette opened from the '...' hotbar slot.
+ * Full Block/Item Inventory & Crafting Table Overlay opened from the '...' hotbar slot or Crafting Table.
  */
 @Composable
 fun InventoryOverlay(
+    hotbar: List<HotbarSlot>,
+    isCreative: Boolean,
+    initialCraftingTab: Boolean,
     onPickBlock: (BlockType) -> Unit,
+    onPickTool: (ToolType) -> Unit,
     onPickFood: (FoodType) -> Unit,
+    onCraftRecipe: (CraftingRecipe) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var activeTabCrafting by remember(initialCraftingTab) { mutableStateOf(initialCraftingTab) }
     val placeableBlocks = remember {
         BlockType.entries.filter { it.placeable && it != BlockType.AIR }
     }
     val foods = remember { FoodType.entries }
+    val tools = remember { ToolType.entries }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
             .clickable(onClick = onDismiss)
-            .padding(24.dp),
+            .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
         YcpePanel(
             modifier = Modifier
-                .widthIn(min = 360.dp, max = 560.dp)
+                .widthIn(min = 380.dp, max = 580.dp)
                 .clickable(enabled = false) {}
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "BLOCK & ITEM INVENTORY",
-                        color = YcpeTextPrimary,
-                        fontFamily = PixelDisplayFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        YcpeBeveledButton(
+                            text = "ITEMS",
+                            onClick = { activeTabCrafting = false },
+                            variant = if (!activeTabCrafting) YcpeButtonVariant.PRIMARY_GREEN else YcpeButtonVariant.SECONDARY_SLATE,
+                            fontSize = 10.sp,
+                            height = 48.dp,
+                            tag = "inventory_tab_items"
+                        )
+                        YcpeBeveledButton(
+                            text = "CRAFTING",
+                            onClick = { activeTabCrafting = true },
+                            variant = if (activeTabCrafting) YcpeButtonVariant.PRIMARY_GREEN else YcpeButtonVariant.SECONDARY_SLATE,
+                            fontSize = 10.sp,
+                            height = 48.dp,
+                            tag = "inventory_tab_crafting"
+                        )
+                    }
                     IconButton(onClick = onDismiss, modifier = Modifier.testTag("inventory_close_button")) {
                         Icon(
                             imageVector = Icons.Filled.Close,
@@ -309,65 +331,160 @@ fun InventoryOverlay(
                         )
                     }
                 }
-                Text(
-                    text = "Tap any block or food to equip it in your active hotbar slot.",
-                    color = YcpeTextMuted,
-                    fontFamily = CleanBodyFamily,
-                    fontSize = 12.sp
-                )
 
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 84.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                ) {
-                    items(placeableBlocks) { block ->
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(YcpeCardBg)
-                                .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
-                                .clickable { onPickBlock(block) }
-                                .padding(horizontal = 6.dp, vertical = 10.dp)
-                                .testTag("inventory_block_${block.name.lowercase()}"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            VoxelBlockIcon(block = block, iconSize = 32.dp)
-                            Text(
-                                text = block.displayName,
-                                color = YcpeTextPrimary,
-                                fontFamily = CleanBodyFamily,
-                                fontSize = 10.5.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
+                if (!activeTabCrafting) {
+                    Text(
+                        text = "Tap any block, tool, or food to equip it in your active hotbar slot.",
+                        color = YcpeTextMuted,
+                        fontFamily = CleanBodyFamily,
+                        fontSize = 12.sp
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 84.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 215.dp)
+                    ) {
+                        items(tools) { tool ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(YcpeCardBg)
+                                    .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
+                                    .clickable { onPickTool(tool) }
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .testTag("inventory_tool_${tool.name.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PixelToolIcon(toolType = tool, iconSize = 30.dp)
+                                Text(
+                                    text = tool.displayName,
+                                    color = YcpeTextPrimary,
+                                    fontFamily = CleanBodyFamily,
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        items(foods) { food ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(YcpeCardBg)
+                                    .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
+                                    .clickable { onPickFood(food) }
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .testTag("inventory_food_${food.name.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PixelFoodIcon(foodType = food, iconSize = 30.dp)
+                                Text(
+                                    text = food.displayName,
+                                    color = YcpeTextPrimary,
+                                    fontFamily = CleanBodyFamily,
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        items(placeableBlocks) { block ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(YcpeCardBg)
+                                    .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
+                                    .clickable { onPickBlock(block) }
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .testTag("inventory_block_${block.name.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VoxelBlockIcon(block = block, iconSize = 30.dp)
+                                Text(
+                                    text = block.displayName,
+                                    color = YcpeTextPrimary,
+                                    fontFamily = CleanBodyFamily,
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
-                    items(foods) { food ->
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(YcpeCardBg)
-                                .border(1.dp, YcpeBorder, RoundedCornerShape(4.dp))
-                                .clickable { onPickFood(food) }
-                                .padding(horizontal = 6.dp, vertical = 10.dp)
-                                .testTag("inventory_food_${food.name.lowercase()}"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PixelFoodIcon(foodType = food, iconSize = 32.dp)
-                            Text(
-                                text = food.displayName,
-                                color = YcpeTextPrimary,
-                                fontFamily = CleanBodyFamily,
-                                fontSize = 10.5.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
+                } else {
+                    Text(
+                        text = if (isCreative) "Creative Crafting (unlimited materials)" else "Craft blocks, tools & food using resources from your hotbar.",
+                        color = YcpeTextMuted,
+                        fontFamily = CleanBodyFamily,
+                        fontSize = 12.sp
+                    )
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 215.dp)
+                    ) {
+                        items(MINECRAFT_RECIPES, key = { it.id }) { recipe ->
+                            val canCraft = isCreative || recipe.ingredients.all { ing ->
+                                val owned = if (ing.block != null) {
+                                    hotbar.sumOf { s -> if (s is HotbarSlot.Block && s.blockType == ing.block) s.count else 0 }
+                                } else if (ing.food != null) {
+                                    hotbar.sumOf { s -> if (s is HotbarSlot.Food && s.foodType == ing.food) s.count else 0 }
+                                } else 0
+                                owned >= ing.count
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(YcpeCardBg)
+                                    .border(1.dp, if (canCraft) YcpeGreen else YcpeBorder, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    when {
+                                        recipe.outputBlock != null -> VoxelBlockIcon(block = recipe.outputBlock, iconSize = 28.dp)
+                                        recipe.outputTool != null -> PixelToolIcon(toolType = recipe.outputTool, iconSize = 28.dp)
+                                        recipe.outputFood != null -> PixelFoodIcon(foodType = recipe.outputFood, iconSize = 28.dp)
+                                    }
+                                    Column {
+                                        Text(
+                                            text = recipe.title,
+                                            color = YcpeTextPrimary,
+                                            fontFamily = PixelDisplayFamily,
+                                            fontSize = 10.sp
+                                        )
+                                        val reqText = recipe.ingredients.joinToString(" + ") { "${it.count}x ${it.label}" }
+                                        Text(
+                                            text = reqText,
+                                            color = if (canCraft) YcpeGreenHighlight else YcpeRedHighlight,
+                                            fontFamily = CleanBodyFamily,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                YcpeBeveledButton(
+                                    text = "CRAFT",
+                                    onClick = { onCraftRecipe(recipe) },
+                                    variant = if (canCraft) YcpeButtonVariant.PRIMARY_GREEN else YcpeButtonVariant.SECONDARY_SLATE,
+                                    fontSize = 9.5.sp,
+                                    height = 48.dp,
+                                    tag = "craft_btn_${recipe.id}"
+                                )
+                            }
                         }
                     }
                 }
@@ -390,11 +507,17 @@ fun CommandsOverlay(
         "/summon pig",
         "/summon cow",
         "/summon sheep",
+        "/summon chicken",
         "/summon zombie",
         "/summon creeper",
         "/summon skeleton",
+        "/summon spider",
         "/give tnt",
-        "/give glowstone",
+        "/give bow",
+        "/give golden_apple",
+        "/give bed",
+        "/weather rain",
+        "/weather clear",
         "/time set day",
         "/time set night",
         "/gamemode creative",
@@ -413,7 +536,7 @@ fun CommandsOverlay(
     ) {
         YcpePanel(
             modifier = Modifier
-                .widthIn(min = 340.dp, max = 500.dp)
+                .widthIn(min = 340.dp, max = 520.dp)
                 .clickable(enabled = false) {}
         ) {
             Column(
@@ -468,7 +591,7 @@ fun CommandsOverlay(
                         ) {
                             if (input.isEmpty()) {
                                 Text(
-                                    text = "/time set day",
+                                    text = "/summon chicken",
                                     color = YcpeTextMuted,
                                     fontFamily = PixelDisplayFamily,
                                     fontSize = 10.sp
@@ -513,7 +636,7 @@ fun CommandsOverlay(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 156.dp)
+                            .heightIn(max = 160.dp)
                     ) {
                         items(presets) { cmd ->
                             Box(

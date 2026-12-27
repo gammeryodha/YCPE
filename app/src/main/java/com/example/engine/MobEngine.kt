@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.data.BlockType
 import com.example.data.Difficulty
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -22,9 +23,11 @@ enum class MobKind(
     PIG("Pig", false, 10, 1.55f, 0.45f, 0.95f),
     COW("Cow", false, 12, 1.35f, 0.52f, 1.35f),
     SHEEP("Sheep", false, 10, 1.45f, 0.48f, 1.15f),
+    CHICKEN("Chicken", false, 6, 1.75f, 0.36f, 0.78f),
     ZOMBIE("Zombie", true, 20, 2.05f, 0.46f, 1.85f),
     CREEPER("Creeper", true, 18, 1.95f, 0.46f, 1.65f),
-    SKELETON("Skeleton", true, 18, 1.85f, 0.45f, 1.85f)
+    SKELETON("Skeleton", true, 18, 1.85f, 0.45f, 1.85f),
+    SPIDER("Spider", true, 14, 2.45f, 0.60f, 0.92f)
 }
 
 data class MobEntity(
@@ -44,7 +47,7 @@ data class MobEntity(
     val aiTimer: Float = 1.5f,
     val wanderYaw: Float = 0f,
     val isMoving: Boolean = false,
-    val fuseTimer: Float = 0f // Creeper hiss fuse (0..1.5s)
+    val fuseTimer: Float = 0f // Creeper hiss fuse (0..1.35s)
 )
 
 data class MobProjectile(
@@ -54,7 +57,8 @@ data class MobProjectile(
     val vx: Float,
     val vy: Float,
     val vz: Float,
-    val life: Float = 3.0f
+    val life: Float = 3.0f,
+    val fromPlayer: Boolean = false
 )
 
 data class MobRaycastHit(
@@ -68,6 +72,8 @@ data class MobStepEvents(
     val knockbackX: Float = 0f,
     val knockbackZ: Float = 0f,
     val creeperHissed: Boolean = false,
+    val mobHitByArrow: Boolean = false,
+    val killedMobs: List<MobKind> = emptyList(),
     val explosions: List<Triple<Int, Int, Int>> = emptyList(),
     val particles: List<BlockParticle> = emptyList()
 )
@@ -78,11 +84,11 @@ object MobEngine {
     fun spawnInitialMobs(world: VoxelWorld, difficulty: Difficulty): List<MobEntity> {
         val list = mutableListOf<MobEntity>()
         val rng = Random(world.seed.hashCode() + 911)
-        val passiveKinds = listOf(MobKind.PIG, MobKind.COW, MobKind.SHEEP)
+        val passiveKinds = listOf(MobKind.PIG, MobKind.COW, MobKind.SHEEP, MobKind.CHICKEN)
 
-        // Spawn 6 friendly animals across valid grass/sand surface spots
+        // Spawn 7 friendly animals across valid grass/sand surface spots
         var attempts = 0
-        while (list.size < 6 && attempts < 80) {
+        while (list.size < 7 && attempts < 95) {
             attempts++
             val mx = rng.nextInt(WORLD_MIN_X + 3, WORLD_MAX_X - 2) + 0.5f
             val mz = rng.nextInt(WORLD_MIN_Z + 3, WORLD_MAX_Z - 2) + 0.5f
@@ -106,10 +112,10 @@ object MobEngine {
             }
         }
 
-        // Also place 1 Zombie & 1 Creeper on the far side if not Peaceful so player sees iconic mobs too
         if (difficulty != Difficulty.PEACEFUL) {
             spawnMobNearPerimeter(world, MobKind.ZOMBIE, rng)?.let { list.add(it) }
             spawnMobNearPerimeter(world, MobKind.CREEPER, rng)?.let { list.add(it) }
+            spawnMobNearPerimeter(world, MobKind.SPIDER, rng)?.let { list.add(it) }
         }
         return list
     }
@@ -135,7 +141,7 @@ object MobEngine {
             val bz = floor(mz.toDouble()).toInt()
             val gy = world.findSurfaceY(bx, bz)
             val block = world.getBlock(bx, gy, bz)
-            if (block.isSolid && block != BlockType.WATER) {
+            if (block.isSolid && block != BlockType.WATER && block != BlockType.LAVA) {
                 return MobEntity(
                     id = nextMobId++,
                     kind = kind,
@@ -180,7 +186,7 @@ object MobEngine {
 
             val horizDistSq = (closestX - mob.x) * (closestX - mob.x) + (closestZ - mob.z) * (closestZ - mob.z)
             val inY = closestY >= mob.y - 0.15f && closestY <= mob.y + mob.kind.height + 0.25f
-            if (inY && horizDistSq <= (mob.kind.hitRadius + 0.22f) * (mob.kind.hitRadius + 0.22f)) {
+            if (inY && horizDistSq <= (mob.kind.hitRadius + 0.24f) * (mob.kind.hitRadius + 0.24f)) {
                 bestDist = proj
                 bestHit = MobRaycastHit(mob.id, mob.kind, proj)
             }
@@ -203,10 +209,10 @@ object MobEngine {
         val cDt = dt.coerceIn(0f, 0.05f)
         val rng = Random((playerX * 100f + playerZ * 37f + mobs.size).toInt())
 
-        // Maintain ambient wildlife & night hostile spawns
+        // Ambient passive wildlife & hostile spawns
         val passiveCount = mobs.count { !it.kind.isHostile }
-        if (passiveCount < 5 && rng.nextFloat() < cDt * 0.35f) {
-            val kind = listOf(MobKind.PIG, MobKind.COW, MobKind.SHEEP)[rng.nextInt(3)]
+        if (passiveCount < 6 && rng.nextFloat() < cDt * 0.35f) {
+            val kind = listOf(MobKind.PIG, MobKind.COW, MobKind.SHEEP, MobKind.CHICKEN)[rng.nextInt(4)]
             val mx = rng.nextInt(WORLD_MIN_X + 3, WORLD_MAX_X - 2) + 0.5f
             val mz = rng.nextInt(WORLD_MIN_Z + 3, WORLD_MAX_Z - 2) + 0.5f
             val gy = world.findSurfaceY(floor(mx.toDouble()).toInt(), floor(mz.toDouble()).toInt())
@@ -217,15 +223,14 @@ object MobEngine {
 
         val hostileCap = when {
             difficulty == Difficulty.PEACEFUL -> 0
-            isDay -> 2
-            difficulty == Difficulty.HARD -> 6
-            else -> 4
+            isDay -> 3
+            difficulty == Difficulty.HARD -> 7
+            else -> 5
         }
-        // Remove hostile mobs if switched to Peaceful
         if (difficulty == Difficulty.PEACEFUL) {
             mobs.removeAll { it.kind.isHostile }
-        } else if (mobs.count { it.kind.isHostile } < hostileCap && rng.nextFloat() < cDt * (if (isDay) 0.12f else 0.55f)) {
-            val hostiles = listOf(MobKind.ZOMBIE, MobKind.CREEPER, MobKind.SKELETON)
+        } else if (mobs.count { it.kind.isHostile } < hostileCap && rng.nextFloat() < cDt * (if (isDay) 0.14f else 0.58f)) {
+            val hostiles = listOf(MobKind.ZOMBIE, MobKind.CREEPER, MobKind.SKELETON, MobKind.SPIDER)
             spawnMobNearPerimeter(world, hostiles[rng.nextInt(hostiles.size)], rng)?.let { candidate ->
                 val distSq = (candidate.x - playerX) * (candidate.x - playerX) + (candidate.z - playerZ) * (candidate.z - playerZ)
                 if (distSq > 36f) mobs.add(candidate)
@@ -236,6 +241,8 @@ object MobEngine {
         var kbX = 0f
         var kbZ = 0f
         var creeperHissed = false
+        var mobHitByArrow = false
+        val killedMobs = mutableListOf<MobKind>()
         val explosions = mutableListOf<Triple<Int, Int, Int>>()
         val spawnedParticles = mutableListOf<BlockParticle>()
 
@@ -265,20 +272,24 @@ object MobEngine {
             var fuseTimer = mob.fuseTimer
             var vy = mob.vy
 
-            if (mob.kind.isHostile && isSurvival && difficulty != Difficulty.PEACEFUL && distTotal < 13.5f) {
+            if (mob.kind.isHostile && isSurvival && difficulty != Difficulty.PEACEFUL && distTotal < 14f) {
                 val lookAtPlayerYaw = atan2(-toPx, -toPz)
                 targetYaw = lookAtPlayerYaw
 
                 when (mob.kind) {
-                    MobKind.ZOMBIE -> {
+                    MobKind.ZOMBIE, MobKind.SPIDER -> {
                         if (distHoriz > 1.05f) {
                             wishSpeed = mob.kind.moveSpeed
-                        } else if (atkCd <= 0f && kotlin.math.abs(toPy) < 1.8f) {
-                            playerDmg += (3 * diffMultiplier).toInt().coerceAtLeast(1)
+                            if (mob.kind == MobKind.SPIDER && distHoriz < 3.6f && rng.nextFloat() < cDt * 1.6f && vy == 0f) {
+                                // Spider pounce leap!
+                                vy = 4.6f
+                            }
+                        } else if (atkCd <= 0f && abs(toPy) < 1.8f) {
+                            playerDmg += ((if (mob.kind == MobKind.SPIDER) 2.5f else 3f) * diffMultiplier).toInt().coerceAtLeast(1)
                             val inv = 1f / distHoriz.coerceAtLeast(0.1f)
                             kbX += toPx * inv * 3.8f
                             kbZ += toPz * inv * 3.8f
-                            mob = mob.copy(attackCooldown = 1.1f)
+                            mob = mob.copy(attackCooldown = if (mob.kind == MobKind.SPIDER) 0.9f else 1.1f)
                         }
                     }
                     MobKind.CREEPER -> {
@@ -287,7 +298,6 @@ object MobEngine {
                             fuseTimer += cDt
                             wishSpeed = 0.25f
                             if (fuseTimer >= 1.35f) {
-                                // BOOM!
                                 val ex = floor(mob.x.toDouble()).toInt()
                                 val ey = floor(mob.y.toDouble()).toInt()
                                 val ez = floor(mob.z.toDouble()).toInt()
@@ -336,7 +346,8 @@ object MobEngine {
                                     z = mob.z,
                                     vx = toPx * inv * arrowSpeed,
                                     vy = (toPy + 0.5f) * inv * arrowSpeed + 0.8f,
-                                    vz = toPz * inv * arrowSpeed
+                                    vz = toPz * inv * arrowSpeed,
+                                    fromPlayer = false
                                 )
                             )
                             mob = mob.copy(attackCooldown = 2.1f)
@@ -345,14 +356,12 @@ object MobEngine {
                     else -> Unit
                 }
             } else {
-                // Peaceful wandering AI (or fleeing briefly when hurt)
                 fuseTimer = 0f
                 if (aiTimer <= 0f) {
                     aiTimer = 1.4f + rng.nextFloat() * 2.8f
                     wanderYaw = if (rng.nextFloat() < 0.35f) Float.NaN else rng.nextFloat() * (PI.toFloat() * 2f)
                 }
                 if (hurtTimer > 0f && !mob.kind.isHostile) {
-                    // Flee away from player
                     targetYaw = atan2(toPx, toPz)
                     wishSpeed = mob.kind.moveSpeed * 1.7f
                 } else if (!wanderYaw.isNaN()) {
@@ -361,7 +370,6 @@ object MobEngine {
                 }
             }
 
-            // Integrate horizontal motion + knockback decay + voxel collision + auto-step
             val moveVx = (-sin(targetYaw) * wishSpeed) + mob.vx
             val moveVz = (-cos(targetYaw) * wishSpeed) + mob.vz
             val stepX = moveVx * cDt
@@ -391,7 +399,6 @@ object MobEngine {
                 wanderYaw = (targetYaw + 2.1f) % (PI.toFloat() * 2f)
             }
 
-            // Gravity
             vy -= 18f * cDt
             val tryY = ny + vy * cDt
             if (vy <= 0f) {
@@ -415,7 +422,7 @@ object MobEngine {
                 continue
             }
 
-            val moving = kotlin.math.abs(wishSpeed) > 0.1f
+            val moving = abs(wishSpeed) > 0.1f
             val nextWalkPhase = if (moving) mob.walkPhase + cDt * 7.5f else mob.walkPhase * 0.9f
 
             iter.set(
@@ -438,7 +445,7 @@ object MobEngine {
             )
         }
 
-        // Step flying Skeleton arrows
+        // Step flying Arrows (both Skeleton arrows and Player Bow arrows!)
         val pIter = projectiles.listIterator()
         while (pIter.hasNext()) {
             val p = pIter.next()
@@ -456,15 +463,65 @@ object MobEngine {
                 pIter.remove()
                 continue
             }
-            val hitPlayer = isSurvival && difficulty != Difficulty.PEACEFUL &&
-                (nx - playerX) * (nx - playerX) + (nz - playerZ) * (nz - playerZ) < 0.45f &&
-                ny >= playerY && ny <= playerY + 1.8f
-            if (hitPlayer) {
-                playerDmg += (2 * diffMultiplier).toInt().coerceAtLeast(1)
-                kbX += p.vx * 0.25f
-                kbZ += p.vz * 0.25f
-                pIter.remove()
-                continue
+
+            if (p.fromPlayer) {
+                var hitMobIndex = -1
+                for (mi in mobs.indices) {
+                    val m = mobs[mi]
+                    val dx = nx - m.x
+                    val dz = nz - m.z
+                    if (dx * dx + dz * dz <= (m.kind.hitRadius + 0.25f) * (m.kind.hitRadius + 0.25f) &&
+                        ny >= m.y - 0.1f && ny <= m.y + m.kind.height + 0.25f
+                    ) {
+                        hitMobIndex = mi
+                        break
+                    }
+                }
+                if (hitMobIndex >= 0) {
+                    val target = mobs[hitMobIndex]
+                    mobHitByArrow = true
+                    repeat(6) {
+                        spawnedParticles.add(
+                            BlockParticle(
+                                x = target.x,
+                                y = target.y + target.kind.height * 0.6f,
+                                z = target.z,
+                                vx = (rng.nextFloat() - 0.5f) * 3f,
+                                vy = 1.8f + rng.nextFloat() * 1.5f,
+                                vz = (rng.nextFloat() - 0.5f) * 3f,
+                                color = if (target.kind.isHostile) Color(0xFF8BE867) else Color(0xFFF37165),
+                                life = 0.75f,
+                                size = 0.09f
+                            )
+                        )
+                    }
+                    val dmg = 6
+                    if (target.health - dmg <= 0) {
+                        killedMobs.add(target.kind)
+                        mobs.removeAt(hitMobIndex)
+                    } else {
+                        mobs[hitMobIndex] = target.copy(
+                            health = target.health - dmg,
+                            hurtTimer = 0.35f,
+                            vx = p.vx * 0.28f,
+                            vy = 2.8f,
+                            vz = p.vz * 0.28f
+                        )
+                    }
+                    pIter.remove()
+                    continue
+                }
+            } else {
+                val hitPlayer = isSurvival && difficulty != Difficulty.PEACEFUL &&
+                    (nx - playerX) * (nx - playerX) + (nz - playerZ) * (nz - playerZ) < 0.45f &&
+                    ny >= playerY && ny <= playerY + 1.8f
+                if (hitPlayer) {
+                    playerDmg += (2 * diffMultiplier).toInt().coerceAtLeast(1)
+                    kbX += p.vx * 0.25f
+                    kbZ += p.vz * 0.25f
+                    pIter.remove()
+                    continue
+                }
             }
             pIter.set(p.copy(x = nx, y = ny, z = nz, vy = nvy, life = nextLife))
         }
@@ -474,6 +531,8 @@ object MobEngine {
             knockbackX = kbX,
             knockbackZ = kbZ,
             creeperHissed = creeperHissed,
+            mobHitByArrow = mobHitByArrow,
+            killedMobs = killedMobs,
             explosions = explosions,
             particles = spawnedParticles
         )

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppScreen
 import com.example.data.BlockType
+import com.example.data.CraftingRecipe
 import com.example.data.Difficulty
 import com.example.data.FoodType
 import com.example.data.GameMode
@@ -64,8 +65,14 @@ class YcpeViewModel(
     private val _showInventory = MutableStateFlow(false)
     val showInventory: StateFlow<Boolean> = _showInventory.asStateFlow()
 
+    private val _inventoryCraftingTab = MutableStateFlow(false)
+    val inventoryCraftingTab: StateFlow<Boolean> = _inventoryCraftingTab.asStateFlow()
+
     private val _showCommands = MutableStateFlow(false)
     val showCommands: StateFlow<Boolean> = _showCommands.asStateFlow()
+
+    private val _isRaining = MutableStateFlow(false)
+    val isRaining: StateFlow<Boolean> = _isRaining.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -180,7 +187,9 @@ class YcpeViewModel(
         _hotbar.value = defaultHotbar()
         _selectedSlot.value = 0
         _showInventory.value = false
+        _inventoryCraftingTab.value = false
         _showCommands.value = false
+        _isRaining.value = false
         _statusMessage.value = null
         _deathReason.value = "Fell from a high place."
         _summonRequest.value = null
@@ -248,8 +257,9 @@ class YcpeViewModel(
         }
     }
 
-    fun openInventory() {
+    fun openInventory(craftingTab: Boolean = false) {
         soundManager.playClick()
+        _inventoryCraftingTab.value = craftingTab
         _showInventory.value = true
     }
 
@@ -268,6 +278,16 @@ class YcpeViewModel(
         showTransientStatus("Equipped ${block.displayName}")
     }
 
+    fun equipToolInActiveSlot(tool: ToolType) {
+        soundManager.playClick()
+        val list = _hotbar.value.toMutableList()
+        val targetSlot = _selectedSlot.value.coerceIn(0, 7)
+        list[targetSlot] = HotbarSlot.Tool(tool)
+        _hotbar.value = list
+        _showInventory.value = false
+        showTransientStatus("Equipped ${tool.displayName}")
+    }
+
     fun equipFoodInActiveSlot(food: FoodType, count: Int = 8) {
         soundManager.playClick()
         val list = _hotbar.value.toMutableList()
@@ -276,6 +296,62 @@ class YcpeViewModel(
         _hotbar.value = list
         _showInventory.value = false
         showTransientStatus("Equipped ${food.displayName}")
+    }
+
+    fun craftRecipe(recipe: CraftingRecipe) {
+        val w = _activeWorld.value ?: return
+        val list = _hotbar.value.toMutableList()
+        val isCreative = w.gameMode == GameMode.CREATIVE
+
+        if (!isCreative) {
+            // Verify all ingredients
+            for (ing in recipe.ingredients) {
+                val owned = if (ing.block != null) {
+                    (0..7).sumOf { idx ->
+                        val s = list[idx]
+                        if (s is HotbarSlot.Block && s.blockType == ing.block) s.count else 0
+                    }
+                } else if (ing.food != null) {
+                    (0..7).sumOf { idx ->
+                        val s = list[idx]
+                        if (s is HotbarSlot.Food && s.foodType == ing.food) s.count else 0
+                    }
+                } else 0
+                if (owned < ing.count) {
+                    showTransientStatus("Need ${ing.count}x ${ing.label}")
+                    return
+                }
+            }
+            // Deduct ingredients
+            for (ing in recipe.ingredients) {
+                var remaining = ing.count
+                for (idx in 0..7) {
+                    if (remaining <= 0) break
+                    val s = list[idx]
+                    if (ing.block != null && s is HotbarSlot.Block && s.blockType == ing.block && s.count > 0) {
+                        val take = minOf(remaining, s.count)
+                        list[idx] = s.copy(count = s.count - take)
+                        remaining -= take
+                    } else if (ing.food != null && s is HotbarSlot.Food && s.foodType == ing.food && s.count > 0) {
+                        val take = minOf(remaining, s.count)
+                        list[idx] = s.copy(count = s.count - take)
+                        remaining -= take
+                    }
+                }
+            }
+        }
+
+        // Grant output
+        val targetSlot = _selectedSlot.value.coerceIn(0, 7)
+        when {
+            recipe.outputBlock != null -> addBlockToHotbar(list, recipe.outputBlock, recipe.outputCount, targetSlot)
+            recipe.outputFood != null -> addFoodToHotbar(list, recipe.outputFood, recipe.outputCount)
+            recipe.outputTool != null -> list[targetSlot] = HotbarSlot.Tool(recipe.outputTool)
+        }
+        _hotbar.value = list
+        soundManager.playCraft()
+        awardXp(5)
+        showTransientStatus("Crafted ${recipe.title}!")
     }
 
     fun collectMinedBlock(block: BlockType) {
@@ -291,31 +367,33 @@ class YcpeViewModel(
         awardXp(xpGain)
 
         val list = _hotbar.value.toMutableList()
-        // If Leaves broken, 30% chance to drop an Apple
         if (block == BlockType.LEAVES && (0..9).random() < 3) {
             addFoodToHotbar(list, FoodType.APPLE, 1)
             _hotbar.value = list
             showTransientStatus("+1 Red Apple · +$xpGain XP")
             return
         }
+        addBlockToHotbar(list, dropBlock, 1, 0)
+        _hotbar.value = list
+    }
 
+    private fun addBlockToHotbar(list: MutableList<HotbarSlot>, block: BlockType, amount: Int, fallbackSlot: Int) {
         val existingIdx = (0..7).firstOrNull { idx ->
             val s = list[idx]
-            s is HotbarSlot.Block && s.blockType == dropBlock
+            s is HotbarSlot.Block && s.blockType == block
         }
         if (existingIdx != null) {
             val existing = list[existingIdx] as HotbarSlot.Block
-            list[existingIdx] = existing.copy(count = (existing.count + 1).coerceAtMost(99))
+            list[existingIdx] = existing.copy(count = (existing.count + amount).coerceAtMost(99))
         } else {
             val emptyOrReplaceIdx = (0..7).firstOrNull { idx ->
                 val s = list[idx]
-                (s is HotbarSlot.Block && s.count <= 0)
-            } ?: listOf(0, 1, 2, 3, 7).firstOrNull { list[it] is HotbarSlot.Block }
+                s is HotbarSlot.Block && s.count <= 0
+            } ?: if (list[fallbackSlot] is HotbarSlot.Block) fallbackSlot else listOf(0, 1, 2, 3, 7).firstOrNull { list[it] is HotbarSlot.Block }
             if (emptyOrReplaceIdx != null) {
-                list[emptyOrReplaceIdx] = HotbarSlot.Block(dropBlock, 1)
+                list[emptyOrReplaceIdx] = HotbarSlot.Block(block, amount)
             }
         }
-        _hotbar.value = list
     }
 
     fun consumePlacedBlock() {
@@ -351,6 +429,19 @@ class YcpeViewModel(
             _hotbar.value = list
         }
         showTransientStatus("Ate ${slot.foodType.displayName}")
+    }
+
+    fun sleepInBed() {
+        val w = _activeWorld.value ?: return
+        soundManager.playWorldReady()
+        val nextDay = if (!w.isDay) w.dayCount + 1 else w.dayCount
+        _activeWorld.value = w.copy(
+            isDay = true,
+            dayCount = nextDay,
+            health = 20
+        )
+        _isRaining.value = false
+        showTransientStatus(if (!w.isDay) "Slept till Day $nextDay!" else "Rested in Bed · HP Full")
     }
 
     fun onMobKilled(kind: MobKind) {
@@ -497,6 +588,14 @@ class YcpeViewModel(
                 _activeWorld.value = w.copy(isDay = false)
                 "Time set to Night"
             }
+            cmd.contains("weather rain") -> {
+                _isRaining.value = true
+                "Weather: Rain"
+            }
+            cmd.contains("weather clear") -> {
+                _isRaining.value = false
+                "Weather: Clear"
+            }
             cmd.contains("gamemode creative") -> {
                 _activeWorld.value = w.copy(gameMode = GameMode.CREATIVE)
                 "Mode: Creative"
@@ -520,9 +619,11 @@ class YcpeViewModel(
                     cmd.contains("pig") -> MobKind.PIG
                     cmd.contains("cow") -> MobKind.COW
                     cmd.contains("sheep") -> MobKind.SHEEP
+                    cmd.contains("chicken") -> MobKind.CHICKEN
                     cmd.contains("zombie") -> MobKind.ZOMBIE
                     cmd.contains("creeper") -> MobKind.CREEPER
                     cmd.contains("skeleton") -> MobKind.SKELETON
+                    cmd.contains("spider") -> MobKind.SPIDER
                     else -> null
                 }
                 if (kind != null) {
@@ -530,11 +631,19 @@ class YcpeViewModel(
                     _summonRequest.value = SummonRequest(summonCounter, kind)
                     "Summoned ${kind.displayName}"
                 } else {
-                    "Try: /summon pig|cow|sheep|zombie|creeper|skeleton"
+                    "Try: /summon pig|cow|sheep|chicken|zombie|creeper|skeleton|spider"
                 }
             }
             cmd.startsWith("/give") -> {
                 when {
+                    cmd.contains("bow") -> {
+                        equipToolInActiveSlot(ToolType.BOW)
+                        "Gave Bow & Arrows"
+                    }
+                    cmd.contains("golden") -> {
+                        equipFoodInActiveSlot(FoodType.GOLDEN_APPLE, 4)
+                        "Gave 4 Golden Apples"
+                    }
                     cmd.contains("tnt") -> {
                         equipBlockInActiveSlot(BlockType.TNT, 16)
                         "Gave 16 TNT"
@@ -546,6 +655,18 @@ class YcpeViewModel(
                     cmd.contains("diamond") -> {
                         equipBlockInActiveSlot(BlockType.DIAMOND_ORE, 16)
                         "Gave 16 Diamond Ore"
+                    }
+                    cmd.contains("bed") -> {
+                        equipBlockInActiveSlot(BlockType.BED, 2)
+                        "Gave 2 Red Beds"
+                    }
+                    cmd.contains("furnace") -> {
+                        equipBlockInActiveSlot(BlockType.FURNACE, 4)
+                        "Gave 4 Furnaces"
+                    }
+                    cmd.contains("chest") -> {
+                        equipBlockInActiveSlot(BlockType.CHEST, 4)
+                        "Gave 4 Chests"
                     }
                     cmd.contains("craft") -> {
                         equipBlockInActiveSlot(BlockType.CRAFTING_TABLE, 4)
@@ -584,11 +705,11 @@ class YcpeViewModel(
     companion object {
         private fun defaultHotbar(): List<HotbarSlot> = listOf(
             HotbarSlot.Block(BlockType.GRASS, 32),
-            HotbarSlot.Block(BlockType.STONE, 32),
             HotbarSlot.Block(BlockType.PLANKS, 24),
             HotbarSlot.Block(BlockType.TNT, 8),
             HotbarSlot.Tool(ToolType.PICKAXE),
             HotbarSlot.Tool(ToolType.SWORD),
+            HotbarSlot.Tool(ToolType.BOW),
             HotbarSlot.Food(FoodType.COOKED_BEEF, 6),
             HotbarSlot.Block(BlockType.TORCH_BLOCK, 16),
             HotbarSlot.InventoryMore

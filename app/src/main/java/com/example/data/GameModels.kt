@@ -33,7 +33,7 @@ enum class WorldTemplate(val id: String) {
 }
 
 /**
- * Voxel block catalog with top, side, accent, and bottom shading colors.
+ * Voxel block catalog with top, side, accent, bottom colors, solidity, and light emission.
  */
 enum class BlockType(
     val id: Int,
@@ -69,7 +69,14 @@ enum class BlockType(
     DIAMOND_ORE(19, "Diamond Ore", Color(0xFF858B91), Color(0xFF747A80), Color(0xFF42E5EA), Color(0xFF555B61), false, true, true, 2),
     CRAFTING_TABLE(20, "Crafting Table", Color(0xFFC79B5E), Color(0xFFA77842), Color(0xFF6C4B2A), Color(0xFF8F6738)),
     TNT(21, "TNT", Color(0xFFD14536), Color(0xFFC93E30), Color(0xFFF0EDE6), Color(0xFFB83528)),
-    GLOWSTONE(22, "Glowstone", Color(0xFFF9D976), Color(0xFFE7BA52), Color(0xFFFFF4B8), Color(0xFFC89836), false, true, true, 14);
+    GLOWSTONE(22, "Glowstone", Color(0xFFF9D976), Color(0xFFE7BA52), Color(0xFFFFF4B8), Color(0xFFC89836), false, true, true, 14),
+    CHEST(23, "Chest", Color(0xFFA47232), Color(0xFF8E6026), Color(0xFF3C3C42), Color(0xFF734B1B)),
+    FURNACE(24, "Furnace", Color(0xFF7C8288), Color(0xFF6D7278), Color(0xFF2D3033), Color(0xFF53575C)),
+    RED_FLOWER(25, "Poppy", Color(0xFFE53935), Color(0xFF41942C), Color(0xFFE53935), Color(0xFF337A21), true, false, true),
+    TALL_GRASS(26, "Tall Grass", Color(0xFF60BD40), Color(0xFF499E30), Color(0xFF81DA5D), Color(0xFF388224), true, false, true),
+    BOOKSHELF(27, "Bookshelf", Color(0xFFBA8E54), Color(0xFF9C723D), Color(0xFFC63E38), Color(0xFF9A713E)),
+    BED(28, "Red Bed", Color(0xFFD63B32), Color(0xFF9A6F3A), Color(0xFFF2F2F2), Color(0xFF7A5528)),
+    LAVA(29, "Lava", Color(0xE8FF6D1F), Color(0xE8E84B10), Color(0xFFFFD54F), Color(0xFFC9380A), true, false, true, 15);
 
     companion object {
         private val byId = entries.associateBy { it.id }
@@ -86,13 +93,156 @@ sealed class HotbarSlot {
 
 enum class ToolType(val displayName: String) {
     PICKAXE("Iron Pickaxe"),
-    SWORD("Diamond Sword")
+    SWORD("Diamond Sword"),
+    BOW("Bow & Arrows")
 }
 
 enum class FoodType(val displayName: String, val hungerRestore: Int, val healthRestore: Int) {
     COOKED_BEEF("Steak", 6, 4),
-    APPLE("Red Apple", 4, 2)
+    APPLE("Red Apple", 4, 2),
+    GOLDEN_APPLE("Golden Apple", 10, 12)
 }
+
+data class CraftingIngredient(
+    val block: BlockType? = null,
+    val food: FoodType? = null,
+    val count: Int
+) {
+    val label: String
+        get() = block?.displayName ?: food?.displayName ?: "Item"
+}
+
+data class CraftingRecipe(
+    val id: String,
+    val title: String,
+    val ingredients: List<CraftingIngredient>,
+    val outputBlock: BlockType? = null,
+    val outputTool: ToolType? = null,
+    val outputFood: FoodType? = null,
+    val outputCount: Int = 1
+)
+
+val MINECRAFT_RECIPES = listOf(
+    CraftingRecipe(
+        id = "planks",
+        title = "4x Oak Planks",
+        ingredients = listOf(CraftingIngredient(block = BlockType.WOOD_LOG, count = 1)),
+        outputBlock = BlockType.PLANKS,
+        outputCount = 4
+    ),
+    CraftingRecipe(
+        id = "craft_table",
+        title = "Crafting Table",
+        ingredients = listOf(CraftingIngredient(block = BlockType.PLANKS, count = 2)),
+        outputBlock = BlockType.CRAFTING_TABLE,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "torch",
+        title = "4x Glow Lantern",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.COAL_ORE, count = 1),
+            CraftingIngredient(block = BlockType.PLANKS, count = 1)
+        ),
+        outputBlock = BlockType.TORCH_BLOCK,
+        outputCount = 4
+    ),
+    CraftingRecipe(
+        id = "furnace",
+        title = "Furnace",
+        ingredients = listOf(CraftingIngredient(block = BlockType.COBBLESTONE, count = 4)),
+        outputBlock = BlockType.FURNACE,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "chest",
+        title = "Chest",
+        ingredients = listOf(CraftingIngredient(block = BlockType.PLANKS, count = 4)),
+        outputBlock = BlockType.CHEST,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "bed",
+        title = "Red Bed",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.PLANKS, count = 2),
+            CraftingIngredient(block = BlockType.SNOW, count = 1)
+        ),
+        outputBlock = BlockType.BED,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "tnt",
+        title = "TNT",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.SAND, count = 2),
+            CraftingIngredient(block = BlockType.COAL_ORE, count = 1)
+        ),
+        outputBlock = BlockType.TNT,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "glass",
+        title = "2x Glass",
+        ingredients = listOf(CraftingIngredient(block = BlockType.SAND, count = 2)),
+        outputBlock = BlockType.GLASS,
+        outputCount = 2
+    ),
+    CraftingRecipe(
+        id = "bricks",
+        title = "2x Bricks",
+        ingredients = listOf(CraftingIngredient(block = BlockType.COBBLESTONE, count = 3)),
+        outputBlock = BlockType.BRICK,
+        outputCount = 2
+    ),
+    CraftingRecipe(
+        id = "bookshelf",
+        title = "Bookshelf",
+        ingredients = listOf(CraftingIngredient(block = BlockType.PLANKS, count = 3)),
+        outputBlock = BlockType.BOOKSHELF,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "glowstone",
+        title = "Glowstone",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.TORCH_BLOCK, count = 2),
+            CraftingIngredient(block = BlockType.STONE, count = 1)
+        ),
+        outputBlock = BlockType.GLOWSTONE,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "bow",
+        title = "Bow & Arrows",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.PLANKS, count = 2),
+            CraftingIngredient(block = BlockType.IRON_ORE, count = 1)
+        ),
+        outputTool = ToolType.BOW,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "sword",
+        title = "Diamond Sword",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.DIAMOND_ORE, count = 2),
+            CraftingIngredient(block = BlockType.PLANKS, count = 1)
+        ),
+        outputTool = ToolType.SWORD,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "golden_apple",
+        title = "Golden Apple",
+        ingredients = listOf(
+            CraftingIngredient(food = FoodType.APPLE, count = 1),
+            CraftingIngredient(block = BlockType.GOLD_BLOCK, count = 1)
+        ),
+        outputFood = FoodType.GOLDEN_APPLE,
+        outputCount = 1
+    )
+)
 
 data class SavedWorld(
     val id: String,

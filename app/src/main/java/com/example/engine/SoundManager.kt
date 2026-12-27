@@ -62,6 +62,16 @@ class SoundManager {
         playTone(startHz = 280f, endHz = 460f, durationMs = 90, volume = 0.20f)
     }
 
+    fun playBowShoot() {
+        if (!enabled) return
+        playTone(startHz = 620f, endHz = 210f, durationMs = 110, volume = 0.22f, noisy = true)
+    }
+
+    fun playCraft() {
+        if (!enabled) return
+        playTone(startHz = 440f, endHz = 660f, durationMs = 120, volume = 0.22f)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

@@ -127,6 +127,7 @@ class VoxelWorld(
                 for (y in 0..h) {
                     val b = when {
                         y == 0 -> BlockType.BEDROCK
+                        y == 1 && hash2(x * 3, z * 5) % 23 == 0 -> BlockType.LAVA
                         y == h && h <= waterLevel -> BlockType.SAND
                         y == h -> BlockType.GRASS
                         y >= h - 1 -> BlockType.DIRT
@@ -142,6 +143,13 @@ class VoxelWorld(
                     for (y in (h + 1)..waterLevel) {
                         setBlock(x, y, z, BlockType.WATER, false)
                     }
+                } else if (abs(x) > 2 || z !in 0..6) {
+                    val deco = hash2(x * 17, z * 19) % 18
+                    if (deco == 0) {
+                        setBlock(x, h + 1, z, BlockType.RED_FLOWER, false)
+                    } else if (deco in 1..2) {
+                        setBlock(x, h + 1, z, BlockType.TALL_GRASS, false)
+                    }
                 }
             }
         }
@@ -153,13 +161,17 @@ class VoxelWorld(
                 placeTree(tx, ground + 1, tz, 4 + (hash2(tx, tz) % 2))
             }
         }
-        // Starter stone/plank camp with Crafting Table & Glow Lantern in front of spawn
-        for (dx in -1..1) {
-            setBlock(dx, findSurfaceY(dx, 1) + 1, 1, BlockType.COBBLESTONE, false)
+        // Cozy starter camp with Torch, Crafting Table, Furnace, Chest, and Red Bed
+        for (dx in -2..2) {
+            val sy = findSurfaceY(dx, 1)
+            setBlock(dx, sy, 1, BlockType.COBBLESTONE, false)
         }
-        setBlock(-1, findSurfaceY(-1, 1) + 1, 1, BlockType.TORCH_BLOCK, false)
-        setBlock(0, findSurfaceY(0, 1) + 1, 1, BlockType.CRAFTING_TABLE, false)
-        setBlock(1, findSurfaceY(1, 1) + 1, 1, BlockType.PLANKS, false)
+        val campY = findSurfaceY(0, 1) + 1
+        setBlock(-2, campY, 1, BlockType.TORCH_BLOCK, false)
+        setBlock(-1, campY, 1, BlockType.CHEST, false)
+        setBlock(0, campY, 1, BlockType.CRAFTING_TABLE, false)
+        setBlock(1, campY, 1, BlockType.FURNACE, false)
+        setBlock(2, campY, 1, BlockType.BED, false)
     }
 
     private fun generatePlains() {

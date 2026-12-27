@@ -25,7 +25,9 @@ data class PlayerKinematics(
     val onGround: Boolean,
     val fallPeakY: Float = y,
     val lastFallDamage: Int = 0,
-    val isInWater: Boolean = false
+    val isInWater: Boolean = false,
+    val eyeInWater: Boolean = false,
+    val isInLava: Boolean = false
 )
 
 object VoxelPhysics {
@@ -37,7 +39,7 @@ object VoxelPhysics {
     private const val MOVE_SPEED = 4.6f
 
     /**
-     * Step camera movement, gravity, auto-jump, and AABB collision against solid blocks.
+     * Step camera movement, sprinting, swimming buoyancy, lava detection, gravity, auto-jump, and AABB collision.
      */
     fun stepPlayer(
         world: VoxelWorld,
@@ -47,6 +49,7 @@ object VoxelPhysics {
         jumpPressed: Boolean,
         descendPressed: Boolean = false,
         isCreative: Boolean,
+        isSprinting: Boolean = false,
         autoJump: Boolean,
         dt: Float,
         impulseX: Float = 0f,
@@ -56,13 +59,16 @@ object VoxelPhysics {
         val sinYaw = sin(state.yaw)
         val cosYaw = cos(state.yaw)
 
-        val inWater = world.getBlock(
+        val feetBlock = world.getBlock(
             floor(state.x.toDouble()).toInt(),
             floor(state.y.toDouble()).toInt(),
             floor(state.z.toDouble()).toInt()
-        ) == BlockType.WATER
+        )
+        val inWater = feetBlock == BlockType.WATER
+        val inLava = feetBlock == BlockType.LAVA
 
-        val speedScale = if (inWater && !isCreative) 0.62f else 1.0f
+        val sprintBoost = if (isSprinting && forwardInput > 0.1f) 1.45f else 1.0f
+        val speedScale = (if (inWater && !isCreative) 0.62f else if (inLava && !isCreative) 0.45f else 1.0f) * sprintBoost
 
         // Forward points toward (-sinYaw, 0, -cosYaw)
         val wishX = (-sinYaw * forwardInput + cosYaw * strafeInput)
@@ -76,7 +82,6 @@ object VoxelPhysics {
         var vy = state.vy
         var onGround = state.onGround
 
-        // Horizontal X with collision
         val tryX = (nx + moveX).coerceIn(WORLD_MIN_X + 0.6f, WORLD_MAX_X + 0.4f)
         if (!collides(world, tryX, ny, nz)) {
             nx = tryX
@@ -85,7 +90,6 @@ object VoxelPhysics {
             ny += 1.02f
         }
 
-        // Horizontal Z with collision
         val tryZ = (nz + moveZ).coerceIn(WORLD_MIN_Z + 0.6f, WORLD_MAX_Z + 0.4f)
         if (!collides(world, nx, ny, tryZ)) {
             nz = tryZ
@@ -97,7 +101,6 @@ object VoxelPhysics {
         var fallPeakY = state.fallPeakY
         var fallDamage = 0
 
-        // Vertical jump, fly up/down & gravity
         if (isCreative) {
             vy = when {
                 jumpPressed && !descendPressed -> 5.4f
@@ -122,14 +125,9 @@ object VoxelPhysics {
             fallPeakY = ny
         } else {
             val wasOnGround = state.onGround
-            if (wasOnGround) {
-                fallPeakY = ny
-            } else {
-                fallPeakY = maxOf(fallPeakY, ny)
-            }
+            fallPeakY = if (wasOnGround) ny else maxOf(fallPeakY, ny)
 
-            if (inWater) {
-                // Swimming buoyancy & smooth upward paddling
+            if (inWater || inLava) {
                 vy = if (jumpPressed) 3.8f else (vy - 5.5f * clampedDt).coerceAtLeast(-2.2f)
                 fallPeakY = ny
             } else {
@@ -145,7 +143,6 @@ object VoxelPhysics {
             if (vy <= 0f) {
                 if (collides(world, nx, tryY, nz)) {
                     ny = floor(ny.toDouble()).toFloat() + 0.001f
-                    // Snap safely onto top of supporting block
                     while (collides(world, nx, ny, nz) && ny < WORLD_MAX_Y + 2f) {
                         ny += 0.1f
                     }
@@ -159,7 +156,7 @@ object VoxelPhysics {
                 } else {
                     ny = tryY
                     onGround = false
-                    if (inWater) fallPeakY = ny
+                    if (inWater || inLava) fallPeakY = ny
                 }
             } else {
                 if (!collides(world, nx, tryY, nz)) {
@@ -169,7 +166,6 @@ object VoxelPhysics {
                     vy = 0f
                 }
             }
-            // Rescue if falling below void (e.g. Skyblock)
             if (ny < -4f) {
                 val safeY = world.findSurfaceY(0, 0) + 1.2f
                 return state.copy(
@@ -180,7 +176,9 @@ object VoxelPhysics {
                     onGround = false,
                     fallPeakY = safeY,
                     lastFallDamage = 8,
-                    isInWater = false
+                    isInWater = false,
+                    eyeInWater = false,
+                    isInLava = false
                 )
             }
         }
@@ -191,6 +189,12 @@ object VoxelPhysics {
             floor(nz.toDouble()).toInt()
         ) == BlockType.WATER
 
+        val bodyInLava = inLava || world.getBlock(
+            floor(nx.toDouble()).toInt(),
+            floor((ny + 0.5f).toDouble()).toInt(),
+            floor(nz.toDouble()).toInt()
+        ) == BlockType.LAVA
+
         return state.copy(
             x = nx,
             y = ny,
@@ -199,7 +203,9 @@ object VoxelPhysics {
             onGround = onGround,
             fallPeakY = fallPeakY,
             lastFallDamage = fallDamage,
-            isInWater = eyeInWater || inWater
+            isInWater = eyeInWater || inWater,
+            eyeInWater = eyeInWater,
+            isInLava = bodyInLava
         )
     }
 
@@ -221,7 +227,7 @@ object VoxelPhysics {
     }
 
     /**
-     * Precise stepping raycast from eye position along look vector to target blocks for mining/placing.
+     * Precise stepping raycast from eye position along look vector to target solid blocks and foliage.
      */
     fun raycast(
         world: VoxelWorld,
@@ -253,7 +259,7 @@ object VoxelPhysics {
 
             if (bx != lastX || by != lastY || bz != lastZ) {
                 val block = world.getBlock(bx, by, bz)
-                if (block.id != 0 && block.isSolid) {
+                if (block.id != 0 && block != BlockType.WATER && block != BlockType.LAVA) {
                     return RaycastHit(
                         blockX = bx,
                         blockY = by,

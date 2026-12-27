@@ -90,6 +90,8 @@ object VoxelRenderer {
         pitch: Float,
         isDay: Boolean,
         isInWater: Boolean,
+        isInLava: Boolean = false,
+        isRaining: Boolean = false,
         renderDistance: Int,
         targetedHit: RaycastHit?,
         targetedMob: MobRaycastHit?,
@@ -104,7 +106,7 @@ object VoxelRenderer {
         if (w <= 1f || h <= 1f) return@with
 
         // 1. Sky gradient + Sun/Moon + Clouds
-        drawSky(w, h, yaw, pitch, isDay, cloudTime)
+        drawSky(w, h, yaw, pitch, isDay, isRaining, cloudTime)
 
         val focal = (h * 0.92f).coerceAtLeast(240f)
         val cx = w * 0.5f
@@ -116,7 +118,9 @@ object VoxelRenderer {
         val cosP = cos(pitch)
 
         val fogColor = when {
+            isInLava -> Color(0xFFB73308)
             isInWater -> Color(0xFF1D4E89)
+            isRaining && isDay -> Color(0xFF7B8E9F)
             isDay -> SkyHorizon
             else -> NightSkyHorizon
         }
@@ -175,7 +179,40 @@ object VoxelRenderer {
                     val dotCenter = dxC * fx + dyC * fy + dzC * fz
                     if (dotCenter < -1.5f) continue
 
-                    // Dynamic point light boost from nearby torches/glowstone
+                    // Compact 3D miniature projection for Poppy & Tall Grass foliage
+                    if (block == BlockType.RED_FLOWER || block == BlockType.TALL_GRASS) {
+                        val wx = bx + 0.5f - camX
+                        val wy = by + 0.42f - camY
+                        val wz = bz + 0.5f - camZ
+                        val cz = wx * fx + wy * fy + wz * fz
+                        if (cz > 0.35f) {
+                            val vx = wx * rx + wz * rz
+                            val vy = wx * ux + wy * uy + wz * uz
+                            val sc = focal / cz
+                            val px = cx + vx * sc
+                            val py = cy - vy * sc
+                            val halfW = (0.36f * sc).coerceIn(4f, 64f)
+                            val halfH = (0.44f * sc).coerceIn(5f, 76f)
+                            val litColor = shadeColor(block.topColor, if (isDay) 1.0f else 0.5f)
+                            facePool.add(
+                                ProjectedFace(
+                                    x0 = px - halfW, y0 = py + halfH,
+                                    x1 = px + halfW, y1 = py + halfH,
+                                    x2 = px + halfW, y2 = py - halfH,
+                                    x3 = px - halfW, y3 = py - halfH,
+                                    depth = cz,
+                                    color = Color.Transparent,
+                                    accent = litColor,
+                                    block = block,
+                                    faceKind = 1,
+                                    isTargeted = isTargeted
+                                )
+                            )
+                        }
+                        continue
+                    }
+
+                    // Dynamic point light boost from nearby torches/glowstone/lava
                     var torchBoost = 0f
                     for (li in 0 until lightSources.size) {
                         val ls = lightSources[li]
@@ -211,9 +248,11 @@ object VoxelRenderer {
                         val sx = FloatArray(4)
                         val sy = FloatArray(4)
 
+                        val yMaxScale = if (block == BlockType.BED) 0.56f else 1f
                         for (v in 0..3) {
+                            val vyLocal = if (verts[v * 3 + 1] > 0.5f) yMaxScale else 0f
                             val wx = bx + verts[v * 3] - camX
-                            val wy = by + verts[v * 3 + 1] - camY
+                            val wy = by + vyLocal - camY
                             val wz = bz + verts[v * 3 + 2] - camZ
 
                             val cz = wx * fx + wy * fy + wz * fz
@@ -251,7 +290,6 @@ object VoxelRenderer {
                             if (world.getBlock(bx, by + 1, bz - 1).isSolid) occ++
                             aoPenalty = occ * 0.085f
                         } else if (f >= 2 && avgDepth < 12f) {
-                            // Subtle overhang shadow under leaves/roofs
                             if (world.getBlock(nbX, nbY + 1, nbZ).isSolid) aoPenalty += 0.11f
                         }
 
@@ -272,7 +310,7 @@ object VoxelRenderer {
                             shaded = lerp(shaded, Color(0xFFFFB74D), torchBoost * 0.32f)
                         }
                         val fogT = ((avgDepth - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.72f)
-                        val finalColor = if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE) {
+                        val finalColor = if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE || block == BlockType.LAVA) {
                             baseColor
                         } else {
                             lerp(shaded, fogColor, fogT)
@@ -393,8 +431,23 @@ object VoxelRenderer {
             }
         }
 
-        // 7. Underwater realistic blue tint & caustic shimmer
-        if (isInWater) {
+        // 7. Rain Weather Streaks
+        if (isRaining && !isInWater) {
+            val dropColor = Color(0x99A5D6FF)
+            for (r in 0..42) {
+                val rxPos = ((r * 83f + yaw * 240f + cloudTime * 40f) % w + w) % w
+                val ryPos = ((r * 67f + cloudTime * 520f) % h)
+                drawLine(dropColor, Offset(rxPos, ryPos), Offset(rxPos - 4f, ryPos + 18f), strokeWidth = 1.6f)
+            }
+        }
+
+        // 8. Underwater blue tint or Lava fiery tint
+        if (isInLava) {
+            drawRect(
+                brush = Brush.verticalGradient(listOf(Color(0x88E64A19), Color(0xAAFF7043))),
+                size = Size(w, h)
+            )
+        } else if (isInWater) {
             drawRect(
                 brush = Brush.verticalGradient(
                     listOf(Color(0x55185496), Color(0x77103B70))
@@ -403,7 +456,7 @@ object VoxelRenderer {
             )
         }
 
-        // 8. Held block / tool / food viewmodel
+        // 9. Held block / tool / food viewmodel
         drawHeldItem(w, h, heldSlot, swingProgress, walkBob)
     }
 
@@ -606,17 +659,40 @@ object VoxelRenderer {
             MobKind.SKELETON -> {
                 val bone = Color(0xFFDADEE2)
                 val bowWood = Color(0xFF6B4728)
-                // Thin bony legs
                 addBox(-0.16f, 0f, -0.07f + legSwing, -0.04f, 0.68f, 0.07f + legSwing, bone)
                 addBox(0.04f, 0f, -0.07f - legSwing, 0.16f, 0.68f, 0.07f - legSwing, bone)
-                // Ribcage torso
                 addBox(-0.20f, 0.68f, -0.10f, 0.20f, 1.32f, 0.10f, bone)
-                // Bony arms + Bow
                 addBox(-0.32f, 1.10f, -0.52f, -0.20f, 1.24f, 0.04f, bone)
                 addBox(0.20f, 1.10f, -0.52f, 0.32f, 1.24f, 0.04f, bone)
                 addBox(0.22f, 0.90f, -0.62f, 0.30f, 1.44f, -0.54f, bowWood)
-                // Skull
                 addBox(-0.22f, 1.32f, -0.22f, 0.22f, 1.76f, 0.22f, bone, frontFaceTag = 6)
+            }
+            MobKind.CHICKEN -> {
+                val white = Color(0xFFF6F6F2)
+                val wing = Color(0xFFE0DFD8)
+                val legOrange = Color(0xFFE29D28)
+                addBox(-0.12f, 0f, -0.05f + legSwing * 0.6f, -0.05f, 0.22f, 0.02f + legSwing * 0.6f, legOrange)
+                addBox(0.05f, 0f, -0.05f - legSwing * 0.6f, 0.12f, 0.22f, 0.02f - legSwing * 0.6f, legOrange)
+                addBox(-0.16f, 0.22f, -0.20f, 0.16f, 0.52f, 0.20f, white)
+                addBox(-0.20f, 0.30f, -0.12f, -0.16f, 0.48f, 0.12f, wing)
+                addBox(0.16f, 0.30f, -0.12f, 0.20f, 0.48f, 0.12f, wing)
+                addBox(-0.11f, 0.46f, -0.28f, 0.11f, 0.74f, -0.08f, white, frontFaceTag = 7)
+                addBox(-0.07f, 0.52f, -0.36f, 0.07f, 0.60f, -0.28f, legOrange)
+            }
+            MobKind.SPIDER -> {
+                val darkChar = Color(0xFF2B282C)
+                val bodyGray = Color(0xFF3A353B)
+                // Abdomen & thorax
+                addBox(-0.28f, 0.22f, 0.04f, 0.28f, 0.62f, 0.52f, darkChar)
+                addBox(-0.20f, 0.24f, -0.22f, 0.20f, 0.54f, 0.04f, bodyGray)
+                // Head with glowing red eyes
+                addBox(-0.20f, 0.22f, -0.52f, 0.20f, 0.56f, -0.20f, darkChar, frontFaceTag = 8)
+                // 8 splayed spider legs (4 per side)
+                for (li in 0..3) {
+                    val zOff = -0.22f + li * 0.16f + (if (li % 2 == 0) legSwing else -legSwing) * 0.4f
+                    addBox(-0.56f, 0f, zOff - 0.04f, -0.20f, 0.28f, zOff + 0.04f, darkChar)
+                    addBox(0.20f, 0f, zOff - 0.04f, 0.56f, 0.28f, zOff + 0.04f, darkChar)
+                }
             }
         }
     }
@@ -660,6 +736,18 @@ object VoxelRenderer {
                 drawQuadSub(path, face, 0.42f, 0.36f, 0.58f, 0.46f, Color(0xFF555B61))
                 drawQuadSub(path, face, 0.22f, 0.14f, 0.78f, 0.26f, dark)
             }
+            7 -> { // Chicken eyes + red wattle
+                drawQuadSub(path, face, 0.16f, 0.56f, 0.32f, 0.72f, Color.Black)
+                drawQuadSub(path, face, 0.68f, 0.56f, 0.84f, 0.72f, Color.Black)
+                drawQuadSub(path, face, 0.36f, 0.08f, 0.64f, 0.30f, Color(0xFFD32F2F))
+            }
+            8 -> { // Spider glowing red eyes
+                val redEye = Color(0xFFFF1744)
+                drawQuadSub(path, face, 0.12f, 0.52f, 0.28f, 0.70f, redEye)
+                drawQuadSub(path, face, 0.32f, 0.62f, 0.44f, 0.76f, redEye)
+                drawQuadSub(path, face, 0.56f, 0.62f, 0.68f, 0.76f, redEye)
+                drawQuadSub(path, face, 0.72f, 0.52f, 0.88f, 0.70f, redEye)
+            }
         }
     }
 
@@ -669,13 +757,17 @@ object VoxelRenderer {
         yaw: Float,
         pitch: Float,
         isDay: Boolean,
+        isRaining: Boolean,
         cloudTime: Float
     ) {
+        val skyColors = when {
+            isRaining && isDay -> listOf(Color(0xFF4B5E73), Color(0xFF6B7F94), Color(0xFF8C9EAE))
+            isRaining -> listOf(Color(0xFF0A101D), Color(0xFF151F30), Color(0xFF243145))
+            isDay -> listOf(SkyTop, SkyMid, SkyHorizon)
+            else -> listOf(NightSkyTop, NightSkyMid, NightSkyHorizon)
+        }
         drawRect(
-            brush = Brush.verticalGradient(
-                colors = if (isDay) listOf(SkyTop, SkyMid, SkyHorizon)
-                else listOf(NightSkyTop, NightSkyMid, NightSkyHorizon)
-            ),
+            brush = Brush.verticalGradient(colors = skyColors),
             size = Size(w, h)
         )
 
@@ -898,6 +990,63 @@ object VoxelRenderer {
                 drawQuadSub(path, face, 0.08f, 0.18f, 0.42f, 0.50f, Color(0xFF17191C).copy(alpha = 0.72f))
                 drawQuadSub(path, face, 0.54f, 0.44f, 0.88f, 0.78f, Color(0xFF535961).copy(alpha = 0.52f))
             }
+            BlockType.CHEST -> {
+                if (face.faceKind == 1) {
+                    drawLineSub(face, 0f, 0.68f, 1f, 0.68f, Color.Black.copy(alpha = 0.65f), 2.2f)
+                    drawQuadSub(path, face, 0.42f, 0.52f, 0.58f, 0.74f, Color(0xFFDADEE2))
+                } else {
+                    drawLineSub(face, 0.08f, 0.08f, 0.92f, 0.08f, Color(0xFF5E3B16), 2.0f)
+                }
+            }
+            BlockType.FURNACE -> {
+                if (face.faceKind == 1) {
+                    drawQuadSub(path, face, 0.20f, 0.54f, 0.80f, 0.80f, Color(0xFF232528))
+                    drawQuadSub(path, face, 0.22f, 0.12f, 0.78f, 0.40f, Color(0xFF232528))
+                    drawQuadSub(path, face, 0.28f, 0.16f, 0.72f, 0.28f, Color(0xFFFF7043))
+                } else {
+                    drawLineSub(face, 0.1f, 0.5f, 0.9f, 0.5f, darkTone, 1.8f)
+                }
+            }
+            BlockType.BOOKSHELF -> {
+                if (face.faceKind == 1) {
+                    drawQuadSub(path, face, 0f, 0.82f, 1f, 1f, Color(0xFFBA8E54))
+                    drawQuadSub(path, face, 0f, 0f, 1f, 0.18f, Color(0xFFBA8E54))
+                    drawQuadSub(path, face, 0.08f, 0.22f, 0.28f, 0.78f, Color(0xFFC63E38))
+                    drawQuadSub(path, face, 0.30f, 0.22f, 0.48f, 0.78f, Color(0xFF3E82C6))
+                    drawQuadSub(path, face, 0.52f, 0.22f, 0.72f, 0.78f, Color(0xFFD4AC3D))
+                    drawQuadSub(path, face, 0.74f, 0.22f, 0.92f, 0.78f, Color(0xFF3E9C4A))
+                }
+            }
+            BlockType.BED -> {
+                if (face.faceKind == 0) {
+                    drawQuadSub(path, face, 0.06f, 0.58f, 0.94f, 0.94f, Color(0xFFF2F2F2))
+                } else {
+                    drawQuadSub(path, face, 0f, 0f, 1f, 0.32f, Color(0xFF8A5D2E))
+                }
+            }
+            BlockType.LAVA -> {
+                val pulse = sin(time * 3.0f) * 0.08f
+                drawQuadSub(path, face, (0.14f + pulse).coerceIn(0f, 0.6f), 0.18f, 0.48f, 0.54f, Color(0xFFFFD54F))
+                drawQuadSub(path, face, 0.52f, (0.50f - pulse).coerceIn(0.2f, 0.7f), 0.86f, 0.84f, Color(0xFFFF9800))
+            }
+            BlockType.RED_FLOWER -> {
+                val cxF = (face.x0 + face.x1) * 0.5f
+                val stemW = ((face.x1 - face.x0) * 0.14f).coerceAtLeast(2.2f)
+                val topY = face.y3
+                val botY = face.y0
+                val hh = botY - topY
+                drawRect(Color(0xFF3E8E27), Offset(cxF - stemW * 0.5f, topY + hh * 0.38f), Size(stemW, hh * 0.62f))
+                drawRect(face.accent, Offset(cxF - hh * 0.22f, topY + hh * 0.12f), Size(hh * 0.44f, hh * 0.32f))
+                drawRect(Color(0xFF212121), Offset(cxF - hh * 0.08f, topY + hh * 0.20f), Size(hh * 0.16f, hh * 0.14f))
+            }
+            BlockType.TALL_GRASS -> {
+                val bw = face.x1 - face.x0
+                val topY = face.y3
+                val hh = face.y0 - topY
+                drawRect(face.accent, Offset(face.x0 + bw * 0.20f, topY + hh * 0.32f), Size(bw * 0.14f, hh * 0.68f))
+                drawRect(face.accent, Offset(face.x0 + bw * 0.44f, topY + hh * 0.15f), Size(bw * 0.16f, hh * 0.85f))
+                drawRect(face.accent, Offset(face.x0 + bw * 0.68f, topY + hh * 0.38f), Size(bw * 0.14f, hh * 0.62f))
+            }
             else -> Unit
         }
     }
@@ -988,17 +1137,31 @@ object VoxelRenderer {
                 val ty = baseY + s * 0.1f
                 val handleColor = Color(0xFF7D532B)
                 val headColor = if (slot.toolType == ToolType.SWORD) Color(0xFF42E5EA) else Color(0xFFD5DCE2)
-                drawLine(handleColor, Offset(tx + s * 0.65f, ty + s * 0.85f), Offset(tx + s * 0.18f, ty + s * 0.28f), strokeWidth = 11f)
-                if (slot.toolType == ToolType.PICKAXE) {
-                    drawLine(headColor, Offset(tx, ty + s * 0.42f), Offset(tx + s * 0.50f, ty + s * 0.08f), strokeWidth = 12f)
-                } else {
-                    drawLine(headColor, Offset(tx + s * 0.35f, ty + s * 0.45f), Offset(tx - s * 0.05f, ty - s * 0.02f), strokeWidth = 14f)
+                when (slot.toolType) {
+                    ToolType.PICKAXE -> {
+                        drawLine(handleColor, Offset(tx + s * 0.65f, ty + s * 0.85f), Offset(tx + s * 0.18f, ty + s * 0.28f), strokeWidth = 11f)
+                        drawLine(headColor, Offset(tx, ty + s * 0.42f), Offset(tx + s * 0.50f, ty + s * 0.08f), strokeWidth = 12f)
+                    }
+                    ToolType.SWORD -> {
+                        drawLine(handleColor, Offset(tx + s * 0.65f, ty + s * 0.85f), Offset(tx + s * 0.18f, ty + s * 0.28f), strokeWidth = 11f)
+                        drawLine(headColor, Offset(tx + s * 0.35f, ty + s * 0.45f), Offset(tx - s * 0.05f, ty - s * 0.02f), strokeWidth = 14f)
+                    }
+                    ToolType.BOW -> {
+                        drawLine(handleColor, Offset(tx + s * 0.22f, ty + s * 0.06f), Offset(tx + s * 0.58f, ty + s * 0.46f), strokeWidth = 10f)
+                        drawLine(handleColor, Offset(tx + s * 0.58f, ty + s * 0.46f), Offset(tx + s * 0.22f, ty + s * 0.88f), strokeWidth = 10f)
+                        drawLine(Color(0xFFE0E0E0), Offset(tx + s * 0.22f, ty + s * 0.06f), Offset(tx + s * 0.22f, ty + s * 0.88f), strokeWidth = 3f)
+                        drawLine(Color(0xFFAE8048), Offset(tx - s * 0.05f, ty + s * 0.46f), Offset(tx + s * 0.55f, ty + s * 0.46f), strokeWidth = 5f)
+                    }
                 }
             }
             is HotbarSlot.Food -> {
                 val fx0 = baseX + s * 0.2f
                 val fy0 = baseY + s * 0.25f
-                val color = if (slot.foodType == FoodType.COOKED_BEEF) Color(0xFFA84C2C) else Color(0xFFE53935)
+                val color = when (slot.foodType) {
+                    FoodType.COOKED_BEEF -> Color(0xFFA84C2C)
+                    FoodType.APPLE -> Color(0xFFE53935)
+                    FoodType.GOLDEN_APPLE -> Color(0xFFEAB308)
+                }
                 drawRect(color = color, topLeft = Offset(fx0, fy0), size = Size(s * 0.48f, s * 0.42f))
                 drawRect(color = Color(0xFFF3D5B5), topLeft = Offset(fx0 + s * 0.08f, fy0 + s * 0.08f), size = Size(s * 0.14f, s * 0.14f))
             }
