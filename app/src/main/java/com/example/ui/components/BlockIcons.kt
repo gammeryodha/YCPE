@@ -133,6 +133,34 @@ fun VoxelBlockIcon(
             BlockType.BED -> {
                 drawRect(color = Color(0xFFF4F4F4), topLeft = Offset(w * 0.38f, h * 0.16f), size = Size(w * 0.24f, h * 0.14f))
             }
+            BlockType.REDSTONE_ORE -> {
+                drawRect(color = Color(0xFFE52222), topLeft = Offset(w * 0.22f, h * 0.52f), size = Size(w * 0.14f, h * 0.14f))
+                drawRect(color = Color(0xFFFF5252), topLeft = Offset(w * 0.62f, h * 0.58f), size = Size(w * 0.14f, h * 0.14f))
+            }
+            BlockType.REDSTONE_WIRE -> {
+                drawRect(color = Color(0xFFFF2424), topLeft = Offset(w * 0.24f, h * 0.24f), size = Size(w * 0.52f, h * 0.12f))
+                drawRect(color = Color(0xFFFF6E6E), topLeft = Offset(w * 0.44f, h * 0.14f), size = Size(w * 0.12f, h * 0.32f))
+            }
+            BlockType.REDSTONE_TORCH, BlockType.LEVER, BlockType.LEVER_ON -> {
+                drawRect(color = Color(0xFF6B4B2B), topLeft = Offset(w * 0.43f, h * 0.32f), size = Size(w * 0.14f, h * 0.42f))
+                drawRect(color = Color(0xFFFF3030), topLeft = Offset(w * 0.38f, h * 0.14f), size = Size(w * 0.24f, h * 0.20f))
+            }
+            BlockType.REDSTONE_BLOCK -> {
+                drawRect(color = Color(0xFFFF6B6B), topLeft = Offset(w * 0.24f, h * 0.20f), size = Size(w * 0.20f, h * 0.12f))
+            }
+            BlockType.REDSTONE_LAMP -> {
+                drawRect(color = Color(0xFFFFE57F), topLeft = Offset(w * 0.24f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
+                drawRect(color = Color(0xFFFFD54F), topLeft = Offset(w * 0.56f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
+            }
+            BlockType.PISTON -> {
+                drawRect(color = Color(0xFFB58A52), topLeft = Offset(w * 0.18f, h * 0.20f), size = Size(w * 0.64f, h * 0.14f))
+                drawRect(color = Color(0xFF454A50), topLeft = Offset(w * 0.20f, h * 0.50f), size = Size(w * 0.22f, h * 0.20f))
+            }
+            BlockType.REDSTONE_ENGINE -> {
+                drawRect(color = Color(0xFFD9A434), topLeft = Offset(w * 0.20f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
+                drawRect(color = Color(0xFFFF3333), topLeft = Offset(w * 0.58f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
+                drawRect(color = Color(0xFF4FC3F7), topLeft = Offset(w * 0.40f, h * 0.20f), size = Size(w * 0.20f, h * 0.14f))
+            }
             else -> Unit
         }
 

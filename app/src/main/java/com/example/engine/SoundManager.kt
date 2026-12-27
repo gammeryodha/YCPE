@@ -72,6 +72,21 @@ class SoundManager {
         playTone(startHz = 440f, endHz = 660f, durationMs = 120, volume = 0.22f)
     }
 
+    fun playLeverFlip() {
+        if (!enabled) return
+        playTone(startHz = 520f, endHz = 780f, durationMs = 40, volume = 0.18f)
+    }
+
+    fun playPiston() {
+        if (!enabled) return
+        playTone(startHz = 135f, endHz = 220f, durationMs = 110, volume = 0.24f, noisy = true)
+    }
+
+    fun playEnginePulse() {
+        if (!enabled) return
+        playTone(startHz = 110f, endHz = 165f, durationMs = 55, volume = 0.12f, noisy = true)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

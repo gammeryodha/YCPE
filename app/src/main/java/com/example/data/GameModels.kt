@@ -76,7 +76,16 @@ enum class BlockType(
     TALL_GRASS(26, "Tall Grass", Color(0xFF60BD40), Color(0xFF499E30), Color(0xFF81DA5D), Color(0xFF388224), true, false, true),
     BOOKSHELF(27, "Bookshelf", Color(0xFFBA8E54), Color(0xFF9C723D), Color(0xFFC63E38), Color(0xFF9A713E)),
     BED(28, "Red Bed", Color(0xFFD63B32), Color(0xFF9A6F3A), Color(0xFFF2F2F2), Color(0xFF7A5528)),
-    LAVA(29, "Lava", Color(0xE8FF6D1F), Color(0xE8E84B10), Color(0xFFFFD54F), Color(0xFFC9380A), true, false, true, 15);
+    LAVA(29, "Lava", Color(0xE8FF6D1F), Color(0xE8E84B10), Color(0xFFFFD54F), Color(0xFFC9380A), true, false, true, 15),
+    REDSTONE_ORE(30, "Redstone Ore", Color(0xFF858B91), Color(0xFF747A80), Color(0xFFE52222), Color(0xFF555B61), false, true, true, 2),
+    REDSTONE_WIRE(31, "Redstone Dust", Color(0xFFDC1F1F), Color(0xFF991212), Color(0xFFFF5252), Color(0xFF660B0B), true, false, true, 2),
+    REDSTONE_TORCH(32, "Redstone Torch", Color(0xFFFF4040), Color(0xFF6B4B2B), Color(0xFFFF6E6E), Color(0xFF553A1E), true, false, true, 8),
+    LEVER(33, "Lever", Color(0xFF7C8288), Color(0xFF6B4B2B), Color(0xFF9E2222), Color(0xFF555A60), true, false, true),
+    LEVER_ON(34, "Lever (ON)", Color(0xFF7C8288), Color(0xFF6B4B2B), Color(0xFFFF2B2B), Color(0xFF555A60), true, false, false, 4),
+    REDSTONE_BLOCK(35, "Redstone Block", Color(0xFFC61D1D), Color(0xFFAA1414), Color(0xFFFF4B4B), Color(0xFF850D0D), false, true, true, 6),
+    REDSTONE_LAMP(36, "Redstone Lamp", Color(0xFF6B4D2B), Color(0xFF593E20), Color(0xFFFFE57F), Color(0xFF473018), false, true, true),
+    PISTON(37, "Piston", Color(0xFFB58A52), Color(0xFF757B81), Color(0xFF484C52), Color(0xFF585D63)),
+    REDSTONE_ENGINE(38, "Redstone Engine", Color(0xFF484D54), Color(0xFF5E646C), Color(0xFFD62B2B), Color(0xFF34383D), false, true, true, 3);
 
     companion object {
         private val byId = entries.associateBy { it.id }
@@ -240,6 +249,69 @@ val MINECRAFT_RECIPES = listOf(
             CraftingIngredient(block = BlockType.GOLD_BLOCK, count = 1)
         ),
         outputFood = FoodType.GOLDEN_APPLE,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "redstone_torch",
+        title = "2x Redstone Torch",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.REDSTONE_WIRE, count = 1),
+            CraftingIngredient(block = BlockType.PLANKS, count = 1)
+        ),
+        outputBlock = BlockType.REDSTONE_TORCH,
+        outputCount = 2
+    ),
+    CraftingRecipe(
+        id = "lever",
+        title = "2x Lever",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.COBBLESTONE, count = 1),
+            CraftingIngredient(block = BlockType.PLANKS, count = 1)
+        ),
+        outputBlock = BlockType.LEVER,
+        outputCount = 2
+    ),
+    CraftingRecipe(
+        id = "redstone_block",
+        title = "Redstone Block",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.REDSTONE_WIRE, count = 4)
+        ),
+        outputBlock = BlockType.REDSTONE_BLOCK,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "redstone_lamp",
+        title = "Redstone Lamp",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.REDSTONE_WIRE, count = 2),
+            CraftingIngredient(block = BlockType.GLOWSTONE, count = 1)
+        ),
+        outputBlock = BlockType.REDSTONE_LAMP,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "piston",
+        title = "Piston",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.COBBLESTONE, count = 2),
+            CraftingIngredient(block = BlockType.PLANKS, count = 1),
+            CraftingIngredient(block = BlockType.IRON_ORE, count = 1),
+            CraftingIngredient(block = BlockType.REDSTONE_WIRE, count = 1)
+        ),
+        outputBlock = BlockType.PISTON,
+        outputCount = 1
+    ),
+    CraftingRecipe(
+        id = "redstone_engine",
+        title = "Redstone Engine",
+        ingredients = listOf(
+            CraftingIngredient(block = BlockType.COBBLESTONE, count = 3),
+            CraftingIngredient(block = BlockType.GLASS, count = 1),
+            CraftingIngredient(block = BlockType.IRON_ORE, count = 1),
+            CraftingIngredient(block = BlockType.REDSTONE_WIRE, count = 2)
+        ),
+        outputBlock = BlockType.REDSTONE_ENGINE,
         outputCount = 1
     )
 )

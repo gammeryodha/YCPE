@@ -1,5 +1,7 @@
 package com.example.engine
 
+import android.graphics.Matrix
+import android.graphics.Paint
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -8,6 +10,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import com.example.data.BlockType
 import com.example.data.FoodType
 import com.example.data.HotbarSlot
@@ -48,17 +51,31 @@ private class ProjectedFace(
     val block: BlockType?,
     val faceKind: Int, // 0=top, 1=side, 2=bottom
     val isTargeted: Boolean,
-    val mobFaceTag: Int = 0 // 0=none, 1=pigFace, 2=cowFace, 3=sheepFace, 4=zombieFace, 5=creeperFace, 6=skeletonFace
+    val mobFaceTag: Int = 0, // 0=none, 1=pigFace, 2=cowFace, 3=sheepFace, 4=zombieFace, 5=creeperFace, 6=skeletonFace
+    val shadeFactor: Float = 1f,
+    val fogAlpha: Float = 0f,
+    val fogColor: Color = Color.Transparent,
+    val warmGlow: Float = 0f,
+    val isPowered: Boolean = false,
+    val engineStage: Int = 0
 )
 
 /**
  * Real-time 3D perspective voxel & articulated mob renderer on Compose Canvas.
  * Features Minecraft-style neighbor Ambient Occlusion, Torch/Glowstone point lighting,
- * 3D depth-sorted mobs, flying arrows, procedural block textures, and held-item viewmodel.
+ * 3D depth-sorted mobs, flying arrows, crisp 16x16 pixel-art textures, and held-item viewmodel.
  */
 object VoxelRenderer {
 
     private val facePool = ArrayList<ProjectedFace>(3072)
+    private val SRC_TOP = floatArrayOf(0f, 0f, 16f, 0f, 16f, 16f, 0f, 16f)
+    private val SRC_SIDE = floatArrayOf(0f, 16f, 16f, 16f, 16f, 0f, 0f, 0f)
+    private val dstQuad = FloatArray(8)
+    private val texMatrix = Matrix()
+    private val pixelPaint = Paint().apply {
+        isFilterBitmap = false
+        isAntiAlias = false
+    }
 
     private val FACE_NORMALS = arrayOf(
         intArrayOf(0, 1, 0),   // Top
@@ -99,7 +116,8 @@ object VoxelRenderer {
         heldSlot: HotbarSlot,
         swingProgress: Float,
         walkBob: Float,
-        cloudTime: Float
+        cloudTime: Float,
+        redstoneCircuit: RedstoneCircuit? = null
     ) = with(drawScope) {
         val w = size.width
         val h = size.height
@@ -144,13 +162,15 @@ object VoxelRenderer {
         val uy = cosP
         val uz = cosY * sinP
 
-        // Collect nearby light sources (Glow Lantern, Glowstone) for warm dynamic illumination
-        val lightSources = ArrayList<Triple<Int, Int, Int>>(16)
+        // Collect nearby light sources (Glow Lantern, Glowstone, Redstone Lamps/Torches/Engines)
+        val lightSources = ArrayList<Triple<Int, Int, Int>>(20)
         for (lx in minX..maxX) {
             for (lz in minZ..maxZ) {
                 for (ly in WORLD_MIN_Y..WORLD_MAX_Y) {
                     val b = world.getBlock(lx, ly, lz)
-                    if (b.lightEmission > 0) {
+                    val poweredLit = (b == BlockType.REDSTONE_LAMP || b == BlockType.REDSTONE_WIRE || b == BlockType.REDSTONE_ENGINE) &&
+                        (redstoneCircuit?.isPowered(lx, ly, lz) == true)
+                    if (b.lightEmission > 0 || poweredLit) {
                         lightSources.add(Triple(lx, ly, lz))
                     }
                 }
@@ -248,12 +268,32 @@ object VoxelRenderer {
                         val sx = FloatArray(4)
                         val sy = FloatArray(4)
 
-                        val yMaxScale = if (block == BlockType.BED) 0.56f else 1f
+                        val isBlockPowered = redstoneCircuit?.isPowered(bx, by, bz) == true
+                        val engStage = if (block == BlockType.REDSTONE_ENGINE) {
+                            redstoneCircuit?.getEngineStage(bx, by, bz) ?: 0
+                        } else 0
+                        val yMaxScale = when (block) {
+                            BlockType.BED -> 0.56f
+                            BlockType.REDSTONE_WIRE -> 0.08f
+                            BlockType.REDSTONE_TORCH -> 0.68f
+                            BlockType.LEVER, BlockType.LEVER_ON -> 0.58f
+                            BlockType.REDSTONE_ENGINE -> 0.78f + (redstoneCircuit?.getEngineBobOffset(bx, by, bz) ?: 0f)
+                            else -> 1f
+                        }
+                        val xzMin = when (block) {
+                            BlockType.REDSTONE_TORCH -> 0.34f
+                            BlockType.LEVER, BlockType.LEVER_ON -> 0.25f
+                            else -> 0f
+                        }
+                        val xzMax = 1f - xzMin
+
                         for (v in 0..3) {
+                            val vxLocal = if (verts[v * 3] > 0.5f) xzMax else xzMin
                             val vyLocal = if (verts[v * 3 + 1] > 0.5f) yMaxScale else 0f
-                            val wx = bx + verts[v * 3] - camX
+                            val vzLocal = if (verts[v * 3 + 2] > 0.5f) xzMax else xzMin
+                            val wx = bx + vxLocal - camX
                             val wy = by + vyLocal - camY
-                            val wz = bz + verts[v * 3 + 2] - camZ
+                            val wz = bz + vzLocal - camZ
 
                             val cz = wx * fx + wy * fy + wz * fz
                             val vx = wx * rx + wz * rz
@@ -310,7 +350,9 @@ object VoxelRenderer {
                             shaded = lerp(shaded, Color(0xFFFFB74D), torchBoost * 0.32f)
                         }
                         val fogT = ((avgDepth - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.72f)
-                        val finalColor = if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE || block == BlockType.LAVA) {
+                        val finalColor = if (block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE || block == BlockType.LAVA ||
+                            (block == BlockType.REDSTONE_LAMP && isBlockPowered) || (block == BlockType.REDSTONE_WIRE && isBlockPowered)
+                        ) {
                             baseColor
                         } else {
                             lerp(shaded, fogColor, fogT)
@@ -328,7 +370,13 @@ object VoxelRenderer {
                                 accent = finalAccent,
                                 block = block,
                                 faceKind = when (f) { 0 -> 0; 1 -> 2; else -> 1 },
-                                isTargeted = isTargeted
+                                isTargeted = isTargeted,
+                                shadeFactor = shadeFactor,
+                                fogAlpha = fogT,
+                                fogColor = fogColor,
+                                warmGlow = if (torchBoost > 0.1f && !isDay) torchBoost * 0.28f else 0f,
+                                isPowered = isBlockPowered,
+                                engineStage = engStage
                             )
                         )
                     }
@@ -362,6 +410,7 @@ object VoxelRenderer {
         facePool.sortByDescending { it.depth }
 
         val softEdgeAlpha = if (isDay) 0.055f else 0.11f
+        val nativeCanvas = drawContext.canvas.nativeCanvas
         for (i in 0 until facePool.size) {
             val face = facePool[i]
             reusedPath.reset()
@@ -371,19 +420,100 @@ object VoxelRenderer {
             reusedPath.lineTo(face.x3, face.y3)
             reusedPath.close()
 
-            drawPath(path = reusedPath, color = face.color)
-
-            if (face.block != null && face.depth < 14.5f) {
+            val block = face.block
+            if (block == BlockType.RED_FLOWER || block == BlockType.TALL_GRASS) {
                 drawFaceDetails(face, reusedPath, cloudTime)
-            } else if (face.mobFaceTag != 0) {
-                drawMobFaceFeatures(face, reusedPath)
+            } else if (block != null) {
+                val isEmissive = block == BlockType.TORCH_BLOCK ||
+                    block == BlockType.GLOWSTONE ||
+                    block == BlockType.LAVA ||
+                    block == BlockType.REDSTONE_BLOCK ||
+                    block == BlockType.REDSTONE_TORCH ||
+                    block == BlockType.LEVER_ON ||
+                    ((block == BlockType.REDSTONE_LAMP || block == BlockType.REDSTONE_WIRE || block == BlockType.REDSTONE_ENGINE) && face.isPowered)
+                val area2 = (face.x0 * face.y1 - face.x1 * face.y0) +
+                    (face.x1 * face.y2 - face.x2 * face.y1) +
+                    (face.x2 * face.y3 - face.x3 * face.y2) +
+                    (face.x3 * face.y0 - face.x0 * face.y3)
+                val absArea = abs(area2) * 0.5f
+                val spanX = maxOf(face.x0, face.x1, face.x2, face.x3) - minOf(face.x0, face.x1, face.x2, face.x3)
+                val spanY = maxOf(face.y0, face.y1, face.y2, face.y3) - minOf(face.y0, face.y1, face.y2, face.y3)
+                val finite = face.x0.isFinite() && face.y0.isFinite() &&
+                    face.x1.isFinite() && face.y1.isFinite() &&
+                    face.x2.isFinite() && face.y2.isFinite() &&
+                    face.x3.isFinite() && face.y3.isFinite()
+                val canTexture = finite && absArea > 8f && spanX < w * 3.5f && spanY < h * 3.5f
+
+                var drewTexture = false
+                if (canTexture) {
+                    dstQuad[0] = face.x0
+                    dstQuad[1] = face.y0
+                    dstQuad[2] = face.x1
+                    dstQuad[3] = face.y1
+                    dstQuad[4] = face.x2
+                    dstQuad[5] = face.y2
+                    dstQuad[6] = face.x3
+                    dstQuad[7] = face.y3
+                    val src = if (face.faceKind == 1) SRC_SIDE else SRC_TOP
+                    if (texMatrix.setPolyToPoly(src, 0, dstQuad, 0, 4)) {
+                        val bmp = when (block) {
+                            BlockType.REDSTONE_WIRE -> MinecraftTextures.getRedstoneWire(face.isPowered)
+                            BlockType.REDSTONE_LAMP -> MinecraftTextures.getRedstoneLamp(face.isPowered)
+                            BlockType.REDSTONE_ENGINE -> {
+                                val eb = MinecraftTextures.getRedstoneEngine(face.engineStage)
+                                when (face.faceKind) {
+                                    0 -> eb.top
+                                    2 -> eb.bottom
+                                    else -> eb.side
+                                }
+                            }
+                            else -> {
+                                val bmps = MinecraftTextures.get(block)
+                                when (face.faceKind) {
+                                    0 -> bmps.top
+                                    2 -> bmps.bottom
+                                    else -> bmps.side
+                                }
+                            }
+                        }
+                        pixelPaint.alpha = if (block == BlockType.WATER) 205 else 255
+                        nativeCanvas.drawBitmap(bmp, texMatrix, pixelPaint)
+                        drewTexture = true
+                    }
+                }
+
+                if (drewTexture) {
+                    if (!isEmissive && face.shadeFactor < 0.99f && block != BlockType.GLASS) {
+                        val darkAlpha = (1f - face.shadeFactor).coerceIn(0f, 0.78f)
+                        drawPath(path = reusedPath, color = Color.Black.copy(alpha = darkAlpha))
+                    }
+                    if (face.warmGlow > 0.01f) {
+                        drawPath(path = reusedPath, color = Color(0xFFFFB74D).copy(alpha = face.warmGlow.coerceIn(0f, 0.35f)))
+                    }
+                    if (!isEmissive && face.fogAlpha > 0.01f) {
+                        drawPath(path = reusedPath, color = face.fogColor.copy(alpha = face.fogAlpha))
+                    }
+                    if ((block == BlockType.WATER || block == BlockType.LAVA) && face.depth < 12f) {
+                        drawFaceDetails(face, reusedPath, cloudTime)
+                    }
+                } else {
+                    drawPath(path = reusedPath, color = face.color)
+                    if (face.depth < 14.5f) {
+                        drawFaceDetails(face, reusedPath, cloudTime)
+                    }
+                }
+            } else {
+                drawPath(path = reusedPath, color = face.color)
+                if (face.mobFaceTag != 0) {
+                    drawMobFaceFeatures(face, reusedPath)
+                }
             }
 
             if (face.isTargeted) {
                 drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.16f))
                 drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.80f), style = Stroke(width = 2.6f))
                 drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.78f), style = Stroke(width = 1.2f))
-            } else if (face.block != null && face.depth < 8.5f && face.block != BlockType.WATER && face.block != BlockType.LEAVES) {
+            } else if (block != null && face.depth < 8.5f && block != BlockType.WATER && block != BlockType.LEAVES && block != BlockType.BED) {
                 drawPath(
                     path = reusedPath,
                     color = lerp(face.color, Color.Black, 0.25f).copy(alpha = softEdgeAlpha * 1.4f),
@@ -1104,33 +1234,72 @@ object VoxelRenderer {
         when (slot) {
             is HotbarSlot.Block -> {
                 val b = slot.blockType
-                val top = Path().apply {
-                    moveTo(baseX, baseY + s * 0.22f)
-                    lineTo(baseX + s * 0.45f, baseY)
-                    lineTo(baseX + s * 0.90f, baseY + s * 0.22f)
-                    lineTo(baseX + s * 0.45f, baseY + s * 0.44f)
-                    close()
+                if (b == BlockType.RED_FLOWER) {
+                    drawRect(Color(0xFF3E8E27), Offset(baseX + s * 0.42f, baseY + s * 0.36f), Size(s * 0.12f, s * 0.52f))
+                    drawRect(Color(0xFFE53935), Offset(baseX + s * 0.24f, baseY + s * 0.14f), Size(s * 0.48f, s * 0.32f))
+                    drawRect(Color(0xFF212121), Offset(baseX + s * 0.40f, baseY + s * 0.22f), Size(s * 0.16f, s * 0.14f))
+                } else if (b == BlockType.TALL_GRASS) {
+                    drawRect(Color(0xFF56B438), Offset(baseX + s * 0.22f, baseY + s * 0.34f), Size(s * 0.12f, s * 0.54f))
+                    drawRect(Color(0xFF69CA48), Offset(baseX + s * 0.42f, baseY + s * 0.16f), Size(s * 0.14f, s * 0.72f))
+                    drawRect(Color(0xFF479D2D), Offset(baseX + s * 0.64f, baseY + s * 0.38f), Size(s * 0.12f, s * 0.50f))
+                } else {
+                    val bmps = MinecraftTextures.get(b)
+                    val nc = drawContext.canvas.nativeCanvas
+                    pixelPaint.alpha = if (b == BlockType.WATER) 210 else 255
+
+                    val topPts = floatArrayOf(
+                        baseX, baseY + s * 0.22f,
+                        baseX + s * 0.45f, baseY,
+                        baseX + s * 0.90f, baseY + s * 0.22f,
+                        baseX + s * 0.45f, baseY + s * 0.44f
+                    )
+                    val leftPts = floatArrayOf(
+                        baseX, baseY + s * 0.22f,
+                        baseX + s * 0.45f, baseY + s * 0.44f,
+                        baseX + s * 0.45f, baseY + s * 0.92f,
+                        baseX, baseY + s * 0.70f
+                    )
+                    val rightPts = floatArrayOf(
+                        baseX + s * 0.45f, baseY + s * 0.44f,
+                        baseX + s * 0.90f, baseY + s * 0.22f,
+                        baseX + s * 0.90f, baseY + s * 0.70f,
+                        baseX + s * 0.45f, baseY + s * 0.92f
+                    )
+
+                    val top = Path().apply {
+                        moveTo(topPts[0], topPts[1]); lineTo(topPts[2], topPts[3])
+                        lineTo(topPts[4], topPts[5]); lineTo(topPts[6], topPts[7]); close()
+                    }
+                    val left = Path().apply {
+                        moveTo(leftPts[0], leftPts[1]); lineTo(leftPts[2], leftPts[3])
+                        lineTo(leftPts[4], leftPts[5]); lineTo(leftPts[6], leftPts[7]); close()
+                    }
+                    val right = Path().apply {
+                        moveTo(rightPts[0], rightPts[1]); lineTo(rightPts[2], rightPts[3])
+                        lineTo(rightPts[4], rightPts[5]); lineTo(rightPts[6], rightPts[7]); close()
+                    }
+
+                    if (texMatrix.setPolyToPoly(SRC_TOP, 0, topPts, 0, 4)) {
+                        nc.drawBitmap(bmps.top, texMatrix, pixelPaint)
+                    } else {
+                        drawPath(top, color = b.topColor)
+                    }
+                    if (texMatrix.setPolyToPoly(SRC_TOP, 0, leftPts, 0, 4)) {
+                        nc.drawBitmap(bmps.side, texMatrix, pixelPaint)
+                        drawPath(left, color = Color.Black.copy(alpha = 0.14f))
+                    } else {
+                        drawPath(left, color = b.sideColor)
+                    }
+                    if (texMatrix.setPolyToPoly(SRC_TOP, 0, rightPts, 0, 4)) {
+                        nc.drawBitmap(bmps.side, texMatrix, pixelPaint)
+                        drawPath(right, color = Color.Black.copy(alpha = 0.30f))
+                    } else {
+                        drawPath(right, color = shadeColor(b.sideColor, 0.72f))
+                    }
+                    drawPath(top, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
+                    drawPath(left, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
+                    drawPath(right, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
                 }
-                val left = Path().apply {
-                    moveTo(baseX, baseY + s * 0.22f)
-                    lineTo(baseX + s * 0.45f, baseY + s * 0.44f)
-                    lineTo(baseX + s * 0.45f, baseY + s * 0.92f)
-                    lineTo(baseX, baseY + s * 0.70f)
-                    close()
-                }
-                val right = Path().apply {
-                    moveTo(baseX + s * 0.45f, baseY + s * 0.44f)
-                    lineTo(baseX + s * 0.90f, baseY + s * 0.22f)
-                    lineTo(baseX + s * 0.90f, baseY + s * 0.70f)
-                    lineTo(baseX + s * 0.45f, baseY + s * 0.92f)
-                    close()
-                }
-                drawPath(top, color = b.topColor)
-                drawPath(left, color = b.sideColor)
-                drawPath(right, color = shadeColor(b.sideColor, 0.72f))
-                drawPath(top, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
-                drawPath(left, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
-                drawPath(right, color = Color.Black.copy(alpha = 0.22f), style = Stroke(1.8f))
             }
             is HotbarSlot.Tool -> {
                 val tx = baseX + s * 0.1f

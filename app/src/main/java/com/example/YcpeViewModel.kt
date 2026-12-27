@@ -358,9 +358,16 @@ class YcpeViewModel(
         val w = _activeWorld.value ?: return
         if (w.gameMode != GameMode.SURVIVAL) return
 
-        val dropBlock = if (block == BlockType.STONE) BlockType.COBBLESTONE else block
+        val dropBlock = when (block) {
+            BlockType.STONE -> BlockType.COBBLESTONE
+            BlockType.REDSTONE_ORE -> BlockType.REDSTONE_WIRE
+            BlockType.LEVER_ON -> BlockType.LEVER
+            else -> block
+        }
+        val dropAmount = if (block == BlockType.REDSTONE_ORE) 2 else 1
         val xpGain = when (block) {
             BlockType.DIAMOND_ORE, BlockType.EMERALD_ORE -> 10
+            BlockType.REDSTONE_ORE -> 6
             BlockType.GOLD_BLOCK, BlockType.IRON_ORE, BlockType.COAL_ORE -> 4
             else -> 1
         }
@@ -373,7 +380,7 @@ class YcpeViewModel(
             showTransientStatus("+1 Red Apple · +$xpGain XP")
             return
         }
-        addBlockToHotbar(list, dropBlock, 1, 0)
+        addBlockToHotbar(list, dropBlock, dropAmount, 0)
         _hotbar.value = list
     }
 
@@ -636,6 +643,34 @@ class YcpeViewModel(
             }
             cmd.startsWith("/give") -> {
                 when {
+                    cmd.contains("engine") -> {
+                        equipBlockInActiveSlot(BlockType.REDSTONE_ENGINE, 4)
+                        "Gave 4 Redstone Engines"
+                    }
+                    cmd.contains("lamp") -> {
+                        equipBlockInActiveSlot(BlockType.REDSTONE_LAMP, 8)
+                        "Gave 8 Redstone Lamps"
+                    }
+                    cmd.contains("redstone_block") -> {
+                        equipBlockInActiveSlot(BlockType.REDSTONE_BLOCK, 8)
+                        "Gave 8 Redstone Blocks"
+                    }
+                    cmd.contains("redstone_torch") -> {
+                        equipBlockInActiveSlot(BlockType.REDSTONE_TORCH, 8)
+                        "Gave 8 Redstone Torches"
+                    }
+                    cmd.contains("redstone") -> {
+                        equipBlockInActiveSlot(BlockType.REDSTONE_WIRE, 32)
+                        "Gave 32 Redstone Dust"
+                    }
+                    cmd.contains("lever") -> {
+                        equipBlockInActiveSlot(BlockType.LEVER, 8)
+                        "Gave 8 Levers"
+                    }
+                    cmd.contains("piston") -> {
+                        equipBlockInActiveSlot(BlockType.PISTON, 8)
+                        "Gave 8 Pistons"
+                    }
                     cmd.contains("bow") -> {
                         equipToolInActiveSlot(ToolType.BOW)
                         "Gave Bow & Arrows"

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Security
@@ -79,6 +80,7 @@ import com.example.engine.MobEntity
 import com.example.engine.MobKind
 import com.example.engine.MobProjectile
 import com.example.engine.PlayerKinematics
+import com.example.engine.RedstoneCircuit
 import com.example.engine.SoundManager
 import com.example.engine.VoxelPhysics
 import com.example.engine.VoxelRenderer
@@ -188,6 +190,9 @@ fun GameplayHudScreen(
         }
     }
     val projectiles = remember(world.id) { mutableStateListOf<MobProjectile>() }
+    val redstoneCircuit = remember(world.id, voxelWorld) {
+        RedstoneCircuit().apply { recompute(voxelWorld) }
+    }
 
     LaunchedEffect(summonRequest?.nonce) {
         val req = summonRequest ?: return@LaunchedEffect
@@ -395,6 +400,29 @@ fun GameplayHudScreen(
                         }
                         onTakeDamage(mobEvents.playerDamage, reason)
                     }
+
+                    val rsEvents = redstoneCircuit.step(voxelWorld, dt)
+                    if (rsEvents.pistonMoved) {
+                        soundManager.playPiston()
+                    }
+                    if (rsEvents.enginePulsed) {
+                        soundManager.playEnginePulse()
+                    }
+                    rsEvents.extractedBlocks.forEach { extractedBlock ->
+                        onMineBlockSuccess(extractedBlock)
+                    }
+                    if (rsEvents.particles.isNotEmpty()) {
+                        particles.addAll(rsEvents.particles)
+                    }
+                    rsEvents.tntIgnitions.forEach { (tx, ty, tz) ->
+                        if (voxelWorld.getBlock(tx, ty, tz) == BlockType.TNT) {
+                            soundManager.playExplosion()
+                            val destroyed = voxelWorld.explodeAt(tx, ty, tz, radius = 2)
+                            destroyed.take(10).forEach { (b, pos) ->
+                                spawnParticles(pos.first, pos.second, pos.third, b, 2)
+                            }
+                        }
+                    }
                 }
                 frameTick++
             }
@@ -556,6 +584,15 @@ fun GameplayHudScreen(
             activeSlot is HotbarSlot.Food -> {
                 onEatFood()
             }
+            targetedBlock == BlockType.LEVER || targetedBlock == BlockType.LEVER_ON -> {
+                val hit = targetedHit
+                if (hit != null) {
+                    val nextBlock = if (targetedBlock == BlockType.LEVER) BlockType.LEVER_ON else BlockType.LEVER
+                    voxelWorld.setBlock(hit.blockX, hit.blockY, hit.blockZ, nextBlock)
+                    redstoneCircuit.recompute(voxelWorld)
+                    soundManager.playLeverFlip()
+                }
+            }
             targetedBlock == BlockType.CRAFTING_TABLE -> {
                 onOpenCrafting()
             }
@@ -623,7 +660,8 @@ fun GameplayHudScreen(
                 heldSlot = activeHotbarSlot,
                 swingProgress = swingProgress,
                 walkBob = walkBob,
-                cloudTime = cloudTime + _tick * 0f
+                cloudTime = cloudTime + _tick * 0f,
+                redstoneCircuit = redstoneCircuit
             )
         }
 
@@ -716,6 +754,37 @@ fun GameplayHudScreen(
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
+                } else if (targetedBlock != null && targetedBlock != BlockType.AIR) {
+                    val hit = targetedHit
+                    val isPow = hit != null && redstoneCircuit.isPowered(hit.blockX, hit.blockY, hit.blockZ)
+                    val actionHint = when (targetedBlock) {
+                        BlockType.CRAFTING_TABLE -> " · TAP CRAFT"
+                        BlockType.BED -> " · TAP SLEEP"
+                        BlockType.LEVER, BlockType.LEVER_ON -> " · TAP FLIP"
+                        BlockType.REDSTONE_ENGINE -> {
+                            val heatPct = if (hit != null) (redstoneCircuit.getEngineHeat(hit.blockX, hit.blockY, hit.blockZ) * 100).toInt() else 0
+                            if (isPow) " · RUNNING ($heatPct%)" else " · IDLE (NEEDS SIGNAL)"
+                        }
+                        BlockType.REDSTONE_LAMP -> if (isPow) " · LIT" else " · UNLIT"
+                        BlockType.PISTON -> if (isPow) " · EXTENDED" else " · RETRACTED"
+                        BlockType.REDSTONE_WIRE -> {
+                            val p = if (hit != null) redstoneCircuit.getPower(hit.blockX, hit.blockY, hit.blockZ) else 0
+                            " · PWR $p"
+                        }
+                        BlockType.TNT -> " · HIT OR POWER TO IGNITE"
+                        else -> ""
+                    }
+                    Text(
+                        text = "${targetedBlock.displayName.uppercase()}$actionHint",
+                        color = if (isPow) YcpeSplashYellow else YcpeTextPrimary,
+                        fontFamily = PixelDisplayFamily,
+                        fontSize = 8.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .testTag("hud_target_block_badge")
+                    )
                 }
 
                 if (!statusMessage.isNullOrBlank()) {
@@ -979,6 +1048,8 @@ fun GameplayHudScreen(
                     )
 
                     val (placeIcon, placeLabel, placeDesc, placeAccent) = when {
+                        targetedBlock == BlockType.LEVER || targetedBlock == BlockType.LEVER_ON ->
+                            Quad(Icons.Filled.PowerSettingsNew, "FLIP", "Flip Redstone Lever", YcpeSplashYellow)
                         activeHotbarSlot is HotbarSlot.Tool && activeHotbarSlot.toolType == ToolType.BOW ->
                             Quad(Icons.Filled.MyLocation, "SHOOT", "Shoot arrow", YcpeSplashYellow)
                         activeHotbarSlot is HotbarSlot.Food ->

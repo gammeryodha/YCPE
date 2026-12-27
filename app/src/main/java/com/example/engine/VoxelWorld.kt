@@ -132,6 +132,7 @@ class VoxelWorld(
                         y == h -> BlockType.GRASS
                         y >= h - 1 -> BlockType.DIRT
                         y <= 2 && hash2(x + y * 13, z - y * 7) % 19 == 0 -> BlockType.DIAMOND_ORE
+                        y <= 3 && hash2(x + y * 9, z - y * 11) % 12 == 0 -> BlockType.REDSTONE_ORE
                         y <= 3 && hash2(x + y * 11, z + y * 5) % 14 == 0 -> BlockType.EMERALD_ORE
                         y <= 4 && hash2(x * 7 + y, z * 3) % 10 == 0 -> BlockType.IRON_ORE
                         y <= 5 && hash2(x * 5, z * 11 + y) % 8 == 0 -> BlockType.COAL_ORE
@@ -153,25 +154,125 @@ class VoxelWorld(
                 }
             }
         }
-        // Scenic oak trees matching Figma landscape
-        val treeSpots = listOf(-6 to -4, 5 to -5, -8 to 4, 7 to 3, 1 to -9, -2 to -7, 9 to -2)
+        // Scenic oak trees matching Minecraft forest edges (kept clear of starter house & cave)
+        val treeSpots = listOf(-9 to -8, 6 to -10, -10 to 6, 8 to 5, 1 to -10, -4 to -9)
         for ((tx, tz) in treeSpots) {
             val ground = findSurfaceY(tx, tz)
             if (getBlock(tx, ground, tz) == BlockType.GRASS) {
                 placeTree(tx, ground + 1, tz, 4 + (hash2(tx, tz) % 2))
             }
         }
-        // Cozy starter camp with Torch, Crafting Table, Furnace, Chest, and Red Bed
-        for (dx in -2..2) {
-            val sy = findSurfaceY(dx, 1)
-            setBlock(dx, sy, 1, BlockType.COBBLESTONE, false)
+
+        // Clear a scenic cobblestone path from spawn (0, 6) to front door (0, 1)
+        for (pz in 2..6) {
+            val py = 5
+            for (y in 1..py) {
+                if (getBlock(0, y, pz) == BlockType.AIR || getBlock(0, y, pz) == BlockType.WATER) {
+                    setBlock(0, y, pz, BlockType.DIRT, false)
+                }
+            }
+            setBlock(0, py, pz, BlockType.COBBLESTONE, false)
+            for (cy in (py + 1)..11) setBlock(0, cy, pz, BlockType.AIR, false)
         }
-        val campY = findSurfaceY(0, 1) + 1
-        setBlock(-2, campY, 1, BlockType.TORCH_BLOCK, false)
-        setBlock(-1, campY, 1, BlockType.CHEST, false)
-        setBlock(0, campY, 1, BlockType.CRAFTING_TABLE, false)
-        setBlock(1, campY, 1, BlockType.FURNACE, false)
-        setBlock(2, campY, 1, BlockType.BED, false)
+
+        // 1. Iconic Minecraft Oak & Cobblestone Starter Cottage right in front of spawn!
+        val floorY = 5
+        for (x in -3..3) {
+            for (z in -4..1) {
+                for (y in 1 until floorY) setBlock(x, y, z, BlockType.STONE, false)
+                setBlock(x, floorY, z, BlockType.COBBLESTONE, false)
+                for (y in (floorY + 1)..12) setBlock(x, y, z, BlockType.AIR, false)
+            }
+        }
+        // Corner oak log pillars
+        for (y in (floorY + 1)..(floorY + 3)) {
+            setBlock(-3, y, 1, BlockType.WOOD_LOG, false)
+            setBlock(3, y, 1, BlockType.WOOD_LOG, false)
+            setBlock(-3, y, -4, BlockType.WOOD_LOG, false)
+            setBlock(3, y, -4, BlockType.WOOD_LOG, false)
+        }
+        // Front wall (doorway at x=0, windows at x=-2 and x=2)
+        for (x in -2..2) {
+            for (y in (floorY + 1)..(floorY + 3)) {
+                val isDoor = x == 0 && y <= floorY + 2
+                val isWindow = (x == -2 || x == 2) && y == floorY + 2
+                if (!isDoor) {
+                    setBlock(x, y, 1, if (isWindow) BlockType.GLASS else BlockType.PLANKS, false)
+                }
+            }
+        }
+        // Side & Back walls with windows
+        for (z in -3..0) {
+            for (y in (floorY + 1)..(floorY + 3)) {
+                val isWin = (z == -2 || z == -1) && y == floorY + 2
+                setBlock(-3, y, z, if (isWin) BlockType.GLASS else BlockType.PLANKS, false)
+                setBlock(3, y, z, if (isWin) BlockType.GLASS else BlockType.PLANKS, false)
+            }
+        }
+        for (x in -2..2) {
+            for (y in (floorY + 1)..(floorY + 3)) {
+                val isWin = x in -1..1 && y == floorY + 2
+                setBlock(x, y, -4, if (isWin) BlockType.GLASS else BlockType.PLANKS, false)
+            }
+        }
+        // Stepped Minecraft Wooden Roof with overhang
+        for (x in -4..4) {
+            for (z in -5..2) {
+                setBlock(x, floorY + 4, z, if (abs(x) == 4 || z == -5 || z == 2) BlockType.WOOD_LOG else BlockType.PLANKS, false)
+            }
+        }
+        for (x in -2..2) {
+            for (z in -4..1) {
+                setBlock(x, floorY + 5, z, BlockType.PLANKS, false)
+            }
+        }
+        // Front porch torches & interior Crafting/Furnace/Chest/Bookshelf/Bed
+        setBlock(-1, floorY + 2, 2, BlockType.TORCH_BLOCK, false)
+        setBlock(1, floorY + 2, 2, BlockType.TORCH_BLOCK, false)
+        setBlock(-2, floorY + 1, -3, BlockType.CHEST, false)
+        setBlock(-1, floorY + 1, -3, BlockType.CRAFTING_TABLE, false)
+        setBlock(0, floorY + 1, -3, BlockType.FURNACE, false)
+        setBlock(1, floorY + 1, -3, BlockType.BOOKSHELF, false)
+        setBlock(2, floorY + 1, -3, BlockType.BED, false)
+        setBlock(0, floorY + 3, -1, BlockType.GLOWSTONE, false)
+
+        // 2. Exposed Minecraft Mine Shaft & Ore Vein on East side (x=7..11, z=-7..-3)
+        for (y in 4..7) {
+            setBlock(7, y, -6, BlockType.WOOD_LOG, false)
+            setBlock(7, y, -3, BlockType.WOOD_LOG, false)
+        }
+        for (z in -6..-3) setBlock(7, 7, z, BlockType.WOOD_LOG, false)
+        setBlock(7, 6, -7, BlockType.TORCH_BLOCK, false)
+        setBlock(7, 6, -2, BlockType.TORCH_BLOCK, false)
+        for (mx in 8..11) {
+            for (mz in -5..-4) {
+                for (my in 4..6) setBlock(mx, my, mz, BlockType.AIR, false)
+                setBlock(mx, 7, mz, BlockType.STONE, false)
+                setBlock(mx, 3, mz, BlockType.COBBLESTONE, false)
+            }
+        }
+        setBlock(11, 4, -5, BlockType.DIAMOND_ORE, false)
+        setBlock(11, 5, -4, BlockType.IRON_ORE, false)
+        setBlock(10, 4, -6, BlockType.COAL_ORE, false)
+        setBlock(10, 5, -3, BlockType.EMERALD_ORE, false)
+        setBlock(9, 4, -5, BlockType.REDSTONE_ORE, false)
+        setBlock(11, 6, -5, BlockType.TORCH_BLOCK, false)
+
+        // 3. Redstone & Redstone Engine Demo Circuit right beside the cottage path (x=-6..-3, z=3..5)
+        for (rx in -6..-3) {
+            for (rz in 3..5) {
+                for (y in 1..4) setBlock(rx, y, rz, BlockType.DIRT, false)
+                setBlock(rx, 5, rz, BlockType.STONE, false)
+                for (cy in 6..10) setBlock(rx, cy, rz, BlockType.AIR, false)
+            }
+        }
+        setBlock(-3, 6, 4, BlockType.LEVER_ON, false)
+        setBlock(-4, 6, 4, BlockType.REDSTONE_WIRE, false)
+        setBlock(-5, 6, 4, BlockType.REDSTONE_WIRE, false)
+        setBlock(-6, 6, 4, BlockType.REDSTONE_LAMP, false)
+        setBlock(-5, 6, 3, BlockType.REDSTONE_ENGINE, false)
+        setBlock(-4, 6, 3, BlockType.PISTON, false)
+        setBlock(-4, 7, 3, BlockType.GOLD_BLOCK, false)
     }
 
     private fun generatePlains() {
@@ -186,21 +287,51 @@ class VoxelWorld(
                     }
                     setBlock(x, y, z, b, false)
                 }
+                val deco = hash2(x * 13, z * 17) % 16
+                if (abs(x) > 4 || z !in -5..6) {
+                    if (deco == 0) setBlock(x, 5, z, BlockType.RED_FLOWER, false)
+                    else if (deco in 1..2) setBlock(x, 5, z, BlockType.TALL_GRASS, false)
+                }
             }
         }
-        placeTree(-5, 5, -4, 4)
-        placeTree(5, 5, -5, 5)
-        placeTree(0, 5, -8, 4)
-        // Small welcome arch
+        placeTree(-8, 5, -6, 4)
+        placeTree(8, 5, -6, 5)
+        placeTree(0, 5, -10, 4)
+
+        // Classic Minecraft Village Cobblestone Well at (-6, z=0)
+        for (wx in -7..-5) {
+            for (wz in -1..1) {
+                val isCenter = wx == -6 && wz == 0
+                setBlock(wx, 5, wz, if (isCenter) BlockType.WATER else BlockType.COBBLESTONE, false)
+                if (isCenter) setBlock(wx, 4, wz, BlockType.WATER, false)
+            }
+        }
+        for (y in 6..7) {
+            setBlock(-7, y, -1, BlockType.PLANKS, false)
+            setBlock(-5, y, -1, BlockType.PLANKS, false)
+            setBlock(-7, y, 1, BlockType.PLANKS, false)
+            setBlock(-5, y, 1, BlockType.PLANKS, false)
+        }
+        for (wx in -7..-5) for (wz in -1..1) setBlock(wx, 8, wz, BlockType.COBBLESTONE, false)
+
+        // Starter Oak Arch & Utility station
         for (y in 5..7) {
-            setBlock(-2, y, 0, BlockType.PLANKS, false)
-            setBlock(2, y, 0, BlockType.PLANKS, false)
+            setBlock(-2, y, 0, BlockType.WOOD_LOG, false)
+            setBlock(2, y, 0, BlockType.WOOD_LOG, false)
         }
-        for (x in -2..2) {
-            setBlock(x, 8, 0, BlockType.WOOD_LOG, false)
-        }
+        for (x in -2..2) setBlock(x, 8, 0, BlockType.PLANKS, false)
         setBlock(-2, 8, 0, BlockType.TORCH_BLOCK, false)
         setBlock(2, 8, 0, BlockType.TORCH_BLOCK, false)
+        setBlock(-1, 5, -1, BlockType.CRAFTING_TABLE, false)
+        setBlock(0, 5, -1, BlockType.CHEST, false)
+        setBlock(1, 5, -1, BlockType.FURNACE, false)
+
+        // Redstone & Engine Showcase next to Plains spawn
+        setBlock(3, 5, 2, BlockType.LEVER_ON, false)
+        setBlock(4, 5, 2, BlockType.REDSTONE_WIRE, false)
+        setBlock(5, 5, 2, BlockType.REDSTONE_LAMP, false)
+        setBlock(4, 5, 1, BlockType.REDSTONE_ENGINE, false)
+        setBlock(5, 5, 1, BlockType.PISTON, false)
     }
 
     private fun generateCastle() {
