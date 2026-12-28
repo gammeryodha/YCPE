@@ -92,6 +92,16 @@ class SoundManager {
         playTone(startHz = 520f, endHz = 1180f, durationMs = 55, volume = 0.19f)
     }
 
+    fun playItemLand() {
+        if (!enabled) return
+        playTone(startHz = 155f, endHz = 92f, durationMs = 28, volume = 0.075f, noisy = true)
+    }
+
+    fun playSizzle() {
+        if (!enabled) return
+        playTone(startHz = 1400f, endHz = 620f, durationMs = 110, volume = 0.10f, noisy = true)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

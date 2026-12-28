@@ -256,25 +256,41 @@ fun GameplayHudScreen(
     val spawnLootForBlock: (Int, Int, Int, BlockType, Float) -> Unit = { bx, by, bz, block, upwardBoost ->
         val rng = Random(bx * 197 + by * 41 + bz * 67 + frameTick + nextDropId)
         val entries = LootDropTable.dropsForBlock(block, rng)
+        val cxB = bx + 0.5f
+        val cyB = by + 0.42f
+        val czB = bz + 0.5f
+        // Gently bias toss slightly toward the player so loot springs naturally out of mined faces
+        val toPx = kinematics.x - cxB
+        val toPz = kinematics.z - czB
+        val toPLen = sqrt(toPx * toPx + toPz * toPz).coerceAtLeast(0.4f)
+        val biasX = (toPx / toPLen) * 0.75f
+        val biasZ = (toPz / toPLen) * 0.75f
+
         entries.forEach { entry ->
             if (droppedItems.size >= 96) {
                 droppedItems.removeAt(0)
             }
+            val vx = biasX + (rng.nextFloat() - 0.5f) * 2.1f
+            val vz = biasZ + (rng.nextFloat() - 0.5f) * 2.1f
             droppedItems.add(
                 DroppedItem(
                     id = nextDropId++,
-                    x = bx + 0.5f,
-                    y = by + 0.36f,
-                    z = bz + 0.5f,
-                    vx = (rng.nextFloat() - 0.5f) * 2.4f,
-                    vy = 3.2f + rng.nextFloat() * 1.1f + upwardBoost,
-                    vz = (rng.nextFloat() - 0.5f) * 2.4f,
+                    x = cxB + (rng.nextFloat() - 0.5f) * 0.16f,
+                    y = cyB,
+                    z = czB + (rng.nextFloat() - 0.5f) * 0.16f,
+                    vx = vx,
+                    vy = 3.1f + rng.nextFloat() * 1.15f + upwardBoost,
+                    vz = vz,
                     blockType = entry.blockType,
                     foodType = entry.foodType,
                     count = entry.count,
                     sourceBlock = block,
-                    pickupDelay = 0.28f,
-                    spinPhase = rng.nextFloat() * 6.283f
+                    pickupDelay = 0.30f,
+                    spinPhase = rng.nextFloat() * 6.283f,
+                    rotX = (rng.nextFloat() - 0.5f) * 0.6f,
+                    rotZ = (rng.nextFloat() - 0.5f) * 0.6f,
+                    angularX = (rng.nextFloat() - 0.5f) * 7.5f,
+                    angularZ = (rng.nextFloat() - 0.5f) * 7.5f
                 )
             )
         }
@@ -290,24 +306,36 @@ fun GameplayHudScreen(
                 DroppedItem(
                     id = nextDropId++,
                     x = mx,
-                    y = my + 0.38f,
+                    y = my + 0.42f,
                     z = mz,
-                    vx = (rng.nextFloat() - 0.5f) * 2.0f,
-                    vy = 3.6f,
-                    vz = (rng.nextFloat() - 0.5f) * 2.0f,
+                    vx = (rng.nextFloat() - 0.5f) * 2.1f,
+                    vy = 3.7f,
+                    vz = (rng.nextFloat() - 0.5f) * 2.1f,
                     foodType = FoodType.COOKED_BEEF,
                     count = 1,
-                    pickupDelay = 0.28f,
-                    spinPhase = rng.nextFloat() * 6.283f
+                    pickupDelay = 0.30f,
+                    spinPhase = rng.nextFloat() * 6.283f,
+                    angularX = (rng.nextFloat() - 0.5f) * 6.5f,
+                    angularZ = (rng.nextFloat() - 0.5f) * 6.5f
                 )
             )
         }
+    }
+
+    fun itemSupportHeight(block: BlockType): Float = when (block) {
+        BlockType.BED -> 0.56f
+        BlockType.REDSTONE_WIRE -> 0.08f
+        BlockType.REDSTONE_TORCH -> 0.68f
+        BlockType.LEVER, BlockType.LEVER_ON -> 0.58f
+        BlockType.REDSTONE_ENGINE -> 0.78f
+        else -> 1f
     }
 
     // Real-time game loop driven by vsync frames
     LaunchedEffect(isPaused, voxelWorld, world.gameMode, world.difficulty, world.isDay, settings.autoJump, sprintActive) {
         if (isPaused) return@LaunchedEffect
         var lastNanos = 0L
+        var lastLandSoundAt = -1f
         while (true) {
             withFrameNanos { nanos ->
                 val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
@@ -329,20 +357,42 @@ fun GameplayHudScreen(
                     onCycleDayNight(!world.isDay)
                 }
 
+                // Ground-bouncing break & debris particles
                 if (particles.isNotEmpty()) {
                     val iter = particles.listIterator()
                     while (iter.hasNext()) {
                         val p = iter.next()
-                        val nextLife = p.life - dt * 2.2f
+                        val nextLife = p.life - dt * 1.85f
                         if (nextLife <= 0f) {
                             iter.remove()
                         } else {
+                            var pvx = p.vx
+                            var pvy = p.vy - 11.2f * dt
+                            var pvz = p.vz
+                            val nx = p.x + pvx * dt
+                            var ny = p.y + pvy * dt
+                            val nz = p.z + pvz * dt
+                            if (pvy < 0f) {
+                                val fY = floor((ny - 0.02f).toDouble()).toInt()
+                                val bUnder = voxelWorld.getBlock(floor(nx.toDouble()).toInt(), fY, floor(nz.toDouble()).toInt())
+                                if (bUnder.isSolid) {
+                                    val surfY = fY + itemSupportHeight(bUnder) + 0.02f
+                                    if (ny < surfY) {
+                                        ny = surfY
+                                        pvy = -pvy * 0.32f
+                                        pvx *= 0.62f
+                                        pvz *= 0.62f
+                                    }
+                                }
+                            }
                             iter.set(
                                 p.copy(
-                                    x = p.x + p.vx * dt,
-                                    y = p.y + p.vy * dt,
-                                    z = p.z + p.vz * dt,
-                                    vy = p.vy - 9.8f * dt,
+                                    x = nx,
+                                    y = ny,
+                                    z = nz,
+                                    vx = pvx,
+                                    vy = pvy,
+                                    vz = pvz,
                                     life = nextLife
                                 )
                             )
@@ -354,10 +404,10 @@ fun GameplayHudScreen(
                     hurtFlash = (hurtFlash - dt * 2.6f).coerceAtLeast(0f)
                 }
 
-                // Physics, bounce, magnetic pull, and auto-pickup for 3D dropped loot items
+                // Realistic physics, tumbling, water buoyancy, lava burn, merging, parabolic pickup
                 if (droppedItems.isNotEmpty()) {
                     val pxCenter = kinematics.x
-                    val pyCenter = kinematics.y + 0.65f
+                    val pyCenter = kinematics.y + 0.72f
                     val pzCenter = kinematics.z
                     val dIter = droppedItems.listIterator()
                     while (dIter.hasNext()) {
@@ -373,7 +423,7 @@ fun GameplayHudScreen(
                         val dz = pzCenter - item.z
                         val distSq = dx * dx + dy * dy + dz * dz
 
-                        if (!isDead && nextDelay <= 0f && distSq < 2.65f * 2.65f) {
+                        if (!isDead && nextDelay <= 0f && distSq < 2.75f * 2.75f) {
                             val dist = sqrt(distSq).coerceAtLeast(0.05f)
                             if (dist < 1.18f) {
                                 val collected = when {
@@ -408,18 +458,23 @@ fun GameplayHudScreen(
                                 }
                                 continue
                             } else {
-                                val pull = (6.8f * (1f - dist / 3.2f) + 2.2f) * dt
+                                // Smooth parabolic fly-in arc toward the player's hands
+                                val pull = (7.4f * (1f - dist / 3.3f) + 2.4f) * dt
+                                val arcLift = if (dist > 1.35f) 1.15f * dt else 0f
                                 dIter.set(
                                     item.copy(
                                         x = item.x + (dx / dist) * pull,
-                                        y = item.y + (dy / dist) * pull,
+                                        y = item.y + (dy / dist) * pull + arcLift,
                                         z = item.z + (dz / dist) * pull,
                                         vx = 0f,
                                         vy = 0f,
                                         vz = 0f,
                                         age = nextAge,
                                         pickupDelay = nextDelay,
-                                        onGround = false
+                                        onGround = false,
+                                        inWater = false,
+                                        rotX = item.rotX * 0.85f,
+                                        rotZ = item.rotZ * 0.85f
                                     )
                                 )
                                 continue
@@ -433,60 +488,169 @@ fun GameplayHudScreen(
                         var ivy = item.vy
                         var ivz = item.vz
                         var ground = item.onGround
+                        var inWater = item.inWater
+                        var rotX = item.rotX
+                        var rotZ = item.rotZ
+                        var angX = item.angularX
+                        var angZ = item.angularZ
+                        var landedSnd = item.landedSoundPlayed
 
-                        val belowBx = floor(ix.toDouble()).toInt()
-                        val belowBz = floor(iz.toDouble()).toInt()
-                        val belowBy = floor((iy - 0.06f).toDouble()).toInt()
-                        if (ground && !voxelWorld.getBlock(belowBx, belowBy, belowBz).isSolid) {
-                            ground = false
+                        val curBx = floor(ix.toDouble()).toInt()
+                        val curBy = floor((iy + 0.06f).toDouble()).toInt()
+                        val curBz = floor(iz.toDouble()).toInt()
+                        val curBlock = voxelWorld.getBlock(curBx, curBy, curBz)
+
+                        // Lava sizzle & destruction
+                        if (curBlock == BlockType.LAVA) {
+                            if (cloudTime - lastLandSoundAt > 0.14f) {
+                                lastLandSoundAt = cloudTime
+                                soundManager.playSizzle()
+                            }
+                            repeat(6) { eIdx ->
+                                particles.add(
+                                    BlockParticle(
+                                        x = ix + (eIdx % 3 - 1) * 0.12f,
+                                        y = iy + 0.15f,
+                                        z = iz + (if (eIdx < 3) 0.08f else -0.08f),
+                                        vx = (eIdx % 3 - 1) * 0.9f,
+                                        vy = 1.8f + (eIdx % 2) * 1.1f,
+                                        vz = (if (eIdx % 2 == 0) 0.6f else -0.6f),
+                                        color = if (eIdx % 2 == 0) Color(0xFFFF8A2B) else Color(0xFF424242),
+                                        life = 0.72f,
+                                        size = 0.085f
+                                    )
+                                )
+                            }
+                            dIter.remove()
+                            continue
                         }
 
-                        if (!ground) {
-                            ivy = (ivy - 14.5f * dt).coerceAtLeast(-11f)
+                        // Water buoyancy & splash droplets
+                        val nowInWater = curBlock == BlockType.WATER
+                        if (nowInWater && !inWater) {
+                            repeat(4) { wIdx ->
+                                particles.add(
+                                    BlockParticle(
+                                        x = ix + (wIdx % 2 - 0.5f) * 0.18f,
+                                        y = curBy + 0.95f,
+                                        z = iz + ((wIdx / 2) - 0.5f) * 0.18f,
+                                        vx = (wIdx % 2 - 0.5f) * 1.4f,
+                                        vy = 1.9f,
+                                        vz = ((wIdx / 2) - 0.5f) * 1.4f,
+                                        color = Color(0xFFCDE9FF),
+                                        life = 0.45f,
+                                        size = 0.06f
+                                    )
+                                )
+                            }
+                            if (cloudTime - lastLandSoundAt > 0.12f) {
+                                lastLandSoundAt = cloudTime
+                                soundManager.playItemLand()
+                            }
+                            ivy *= 0.25f
+                            ivx *= 0.45f
+                            ivz *= 0.45f
+                        }
+                        inWater = nowInWater
+
+                        if (inWater) {
+                            ground = false
+                            val aboveIsWater = voxelWorld.getBlock(curBx, curBy + 1, curBz) == BlockType.WATER
+                            val targetSurfaceY = if (aboveIsWater) curBy + 1.4f else curBy + 0.80f
+                            val buoyancy = ((targetSurfaceY - iy) * 4.5f).coerceIn(-1.2f, 2.4f)
+                            ivy = (ivy + buoyancy * dt).coerceIn(-1.5f, 1.4f) * 0.92f
+                            // Subtle surface drift
+                            ivx = ivx * 0.92f + sin(cloudTime * 1.3f + item.spinPhase) * 0.06f * dt
+                            ivz = ivz * 0.92f + cos(cloudTime * 1.1f + item.spinPhase) * 0.06f * dt
+                            angX *= 0.86f
+                            angZ *= 0.86f
+                            rotX *= 0.88f
+                            rotZ *= 0.88f
+                        } else {
+                            val belowBy = floor((iy - 0.06f).toDouble()).toInt()
+                            val belowBlock = voxelWorld.getBlock(curBx, belowBy, curBz)
+                            val supportY = if (belowBlock.isSolid) belowBy + itemSupportHeight(belowBlock) + 0.04f else Float.NaN
+                            if (ground && (!supportY.isFinite() || abs(iy - supportY) > 0.14f)) {
+                                ground = false
+                            }
+
+                            if (!ground) {
+                                ivy = (ivy - 15.2f * dt).coerceAtLeast(-11.5f)
+                                // Airborne 3D tumbling
+                                rotX += angX * dt
+                                rotZ += angZ * dt
+                                angX *= 0.992f
+                                angZ *= 0.992f
+                            } else {
+                                // Smoothly settle upright once resting on the ground
+                                rotX *= 0.78f
+                                rotZ *= 0.78f
+                                angX = 0f
+                                angZ = 0f
+                            }
                         }
 
                         val nextX = (ix + ivx * dt).coerceIn(WORLD_MIN_X + 0.25f, WORLD_MAX_X + 0.75f)
                         if (voxelWorld.getBlock(floor(nextX.toDouble()).toInt(), floor((iy + 0.1f).toDouble()).toInt(), floor(iz.toDouble()).toInt()).isSolid) {
-                            ivx *= -0.35f
+                            ivx *= -0.38f
+                            angZ = -angZ * 0.6f
                         } else {
                             ix = nextX
                         }
 
                         val nextZ = (iz + ivz * dt).coerceIn(WORLD_MIN_Z + 0.25f, WORLD_MAX_Z + 0.75f)
                         if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), floor((iy + 0.1f).toDouble()).toInt(), floor(nextZ.toDouble()).toInt()).isSolid) {
-                            ivz *= -0.35f
+                            ivz *= -0.38f
+                            angX = -angX * 0.6f
                         } else {
                             iz = nextZ
                         }
 
-                        if (!ground) {
+                        if (!ground && !inWater) {
                             val nextY = iy + ivy * dt
                             if (ivy <= 0f) {
                                 val checkFloorY = floor((nextY - 0.04f).toDouble()).toInt()
-                                if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), checkFloorY, floor(iz.toDouble()).toInt()).isSolid) {
-                                    iy = checkFloorY + 1.04f
-                                    if (abs(ivy) > 1.8f) {
-                                        ivy = -ivy * 0.34f
-                                        ivx *= 0.78f
-                                        ivz *= 0.78f
+                                val fBlock = voxelWorld.getBlock(floor(ix.toDouble()).toInt(), checkFloorY, floor(iz.toDouble()).toInt())
+                                if (fBlock.isSolid) {
+                                    val surfY = checkFloorY + itemSupportHeight(fBlock) + 0.04f
+                                    if (nextY <= surfY) {
+                                        iy = surfY
+                                        if (abs(ivy) > 1.75f) {
+                                            if (!landedSnd && cloudTime - lastLandSoundAt > 0.09f) {
+                                                lastLandSoundAt = cloudTime
+                                                soundManager.playItemLand()
+                                                landedSnd = true
+                                            }
+                                            ivy = -ivy * 0.34f
+                                            ivx *= 0.72f
+                                            ivz *= 0.72f
+                                            angX *= 0.45f
+                                            angZ *= 0.45f
+                                        } else {
+                                            ivy = 0f
+                                            ground = true
+                                            angX = 0f
+                                            angZ = 0f
+                                        }
                                     } else {
-                                        ivy = 0f
-                                        ground = true
+                                        iy = nextY
                                     }
                                 } else {
                                     iy = nextY.coerceAtLeast(1.04f)
                                 }
                             } else {
-                                val checkCeilY = floor((nextY + 0.32f).toDouble()).toInt()
+                                val checkCeilY = floor((nextY + 0.30f).toDouble()).toInt()
                                 if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), checkCeilY, floor(iz.toDouble()).toInt()).isSolid) {
                                     ivy = 0f
                                 } else {
                                     iy = nextY
                                 }
                             }
+                        } else if (inWater) {
+                            iy += ivy * dt
                         } else {
-                            ivx *= 0.80f
-                            ivz *= 0.80f
+                            ivx *= 0.78f
+                            ivz *= 0.78f
                             if (abs(ivx) < 0.02f) ivx = 0f
                             if (abs(ivz) < 0.02f) ivz = 0f
                         }
@@ -497,9 +661,55 @@ fun GameplayHudScreen(
                                 vx = ivx, vy = ivy, vz = ivz,
                                 age = nextAge,
                                 pickupDelay = nextDelay,
-                                onGround = ground
+                                onGround = ground,
+                                inWater = inWater,
+                                rotX = rotX,
+                                rotZ = rotZ,
+                                angularX = angX,
+                                angularZ = angZ,
+                                landedSoundPlayed = landedSnd
                             )
                         )
+                    }
+
+                    // Natural merging of nearby identical dropped items into stacks
+                    var i = 0
+                    while (i < droppedItems.size) {
+                        val a = droppedItems[i]
+                        val maxStack = if (a.blockType != null) 99 else 64
+                        if (a.count >= maxStack || a.age < 0.35f) {
+                            i++
+                            continue
+                        }
+                        var j = i + 1
+                        while (j < droppedItems.size) {
+                            val b = droppedItems[j]
+                            val sameKind = a.blockType == b.blockType && a.foodType == b.foodType
+                            if (sameKind && b.age >= 0.35f && a.count + b.count <= maxStack) {
+                                val mdx = a.x - b.x
+                                val mdy = a.y - b.y
+                                val mdz = a.z - b.z
+                                if (mdx * mdx + mdy * mdy + mdz * mdz < 0.85f * 0.85f) {
+                                    droppedItems[i] = a.copy(
+                                        count = a.count + b.count,
+                                        age = minOf(a.age, b.age),
+                                        vy = maxOf(a.vy, 1.35f),
+                                        onGround = false
+                                    )
+                                    droppedItems.removeAt(j)
+                                    particles.add(
+                                        BlockParticle(
+                                            x = a.x, y = a.y + 0.16f, z = a.z,
+                                            vx = 0f, vy = 1.2f, vz = 0f,
+                                            color = Color.White, life = 0.32f, size = 0.06f
+                                        )
+                                    )
+                                    break
+                                }
+                            }
+                            j++
+                        }
+                        i++
                     }
                 }
 

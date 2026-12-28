@@ -652,9 +652,11 @@ object VoxelRenderer {
                 projectDroppedItem3D(
                     item = item,
                     world = world,
+                    lightSources = lightSources,
                     isDay = isDay,
                     fogColor = fogColor,
                     maxDist = maxDist,
+                    cloudTime = cloudTime,
                     camX = camX, camY = camY, camZ = camZ,
                     fx = fx, fy = fy, fz = fz,
                     rx = rx, rz = rz,
@@ -949,14 +951,18 @@ object VoxelRenderer {
     }
 
     /**
-     * Projects a spinning, bobbing 3D dropped loot item (mini PBR cube or voxel food) into facePool.
+     * Projects a realistic spinning, tumbling, bobbing 3D dropped loot item into facePool
+     * with world point lighting, ambient occlusion, PBR specular sheen, HDR bloom,
+     * soft dual-layer contact shadow, water ripples, and custom non-cube item silhouettes.
      */
     private fun projectDroppedItem3D(
         item: DroppedItem,
         world: VoxelWorld,
+        lightSources: List<Triple<Int, Int, Int>>,
         isDay: Boolean,
         fogColor: Color,
         maxDist: Float,
+        cloudTime: Float,
         camX: Float, camY: Float, camZ: Float,
         fx: Float, fy: Float, fz: Float,
         rx: Float, rz: Float,
@@ -964,37 +970,76 @@ object VoxelRenderer {
         focal: Float, cx: Float, cy: Float, w: Float, h: Float,
         sunLx: Float, sunLy: Float, sunLz: Float
     ) {
-        val bob = 0.16f + sin(item.age * 3.8f + item.spinPhase) * 0.065f
-        val rotY = item.age * 2.15f + item.spinPhase
-        val cosR = cos(rotY)
-        val sinR = sin(rotY)
-
-        // Subtle contact shadow on ground block beneath the floating item
-        val bx = floor(item.x.toDouble()).toInt()
-        val bz = floor(item.z.toDouble()).toInt()
-        val checkY = floor((item.y - 0.05f).toDouble()).toInt()
-        val shadowFloorY = when {
-            world.getBlock(bx, checkY, bz).isSolid -> checkY + 1.015f
-            world.getBlock(bx, checkY - 1, bz).isSolid -> checkY + 0.015f
-            else -> Float.NaN
+        // Despawn blink warning during the final 8 seconds (age 52..60s)
+        if (item.age > 52f) {
+            val blinkFreq = if (item.age > 56.5f) 14f else 7f
+            if (((item.age * blinkFreq).toInt() and 1) == 1) return
         }
-        if (shadowFloorY.isFinite()) {
-            val shDist = (item.y + bob - shadowFloorY).coerceIn(0f, 1.8f)
-            val shRadius = (0.20f - shDist * 0.06f).coerceAtLeast(0.08f)
-            val shAlpha = ((0.34f - shDist * 0.16f)).coerceIn(0.06f, 0.34f)
-            val shCornersX = floatArrayOf(item.x - shRadius, item.x + shRadius, item.x + shRadius, item.x - shRadius)
-            val shCornersZ = floatArrayOf(item.z - shRadius, item.z - shRadius, item.z + shRadius, item.z + shRadius)
+
+        val bob = when {
+            item.inWater -> 0.06f + sin(cloudTime * 3.1f + item.spinPhase) * 0.045f
+            item.onGround -> 0.14f + sin(item.age * 3.4f + item.spinPhase) * 0.042f
+            else -> 0.06f
+        }
+        val spinSpeed = if (item.inWater) 1.05f else 1.85f
+        val rotY = item.age * spinSpeed + item.spinPhase
+        val cosY = cos(rotY)
+        val sinY = sin(rotY)
+        val cosX = cos(item.rotX)
+        val sinX = sin(item.rotX)
+        val cosZ = cos(item.rotZ)
+        val sinZ = sin(item.rotZ)
+
+        // Transform local vector by Euler XYZ-ish (roll Z -> pitch X -> yaw Y)
+        fun rotVecX(lx: Float, ly: Float, lz: Float): Float {
+            val x1 = lx * cosZ - ly * sinZ
+            val y1 = lx * sinZ + ly * cosZ
+            val z2 = y1 * sinX + lz * cosX
+            return x1 * cosY + z2 * sinY
+        }
+        fun rotVecY(lx: Float, ly: Float, lz: Float): Float {
+            val y1 = lx * sinZ + ly * cosZ
+            return y1 * cosX - lz * sinX
+        }
+        fun rotVecZ(lx: Float, ly: Float, lz: Float): Float {
+            val x1 = lx * cosZ - ly * sinZ
+            val y1 = lx * sinZ + ly * cosZ
+            val z2 = y1 * sinX + lz * cosX
+            return -x1 * sinY + z2 * cosY
+        }
+
+        val bx = floor(item.x.toDouble()).toInt()
+        val byItem = floor(item.y.toDouble()).toInt()
+        val bz = floor(item.z.toDouble()).toInt()
+
+        // Dynamic point-light boost from nearby torches, glowstone, lamps, lava
+        var torchBoost = 0f
+        for (li in lightSources.indices) {
+            val ls = lightSources[li]
+            val manhattan = abs(ls.first - bx) + abs(ls.second - byItem) + abs(ls.third - bz)
+            if (manhattan <= 6) {
+                torchBoost = maxOf(torchBoost, (6 - manhattan) / 6f * 0.52f)
+            }
+        }
+        // Subtle indoor/under-tree ambient occlusion if solid blocks sit overhead
+        var overheadOcc = 0f
+        if (world.getBlock(bx, byItem + 1, bz).isSolid || world.getBlock(bx, byItem + 2, bz).isSolid) {
+            overheadOcc = 0.14f
+        } else if (world.getBlock(bx, byItem + 1, bz) == BlockType.LEAVES || world.getBlock(bx, byItem + 2, bz) == BlockType.LEAVES) {
+            overheadOcc = 0.08f
+        }
+
+        // Helper to emit a flat translucent ground quad (soft shadow or water ripple)
+        fun emitFloorQuad(yWorld: Float, halfSize: Float, color: Color, depthBias: Float) {
+            val cxArr = floatArrayOf(item.x - halfSize, item.x + halfSize, item.x + halfSize, item.x - halfSize)
+            val czArr = floatArrayOf(item.z - halfSize, item.z - halfSize, item.z + halfSize, item.z + halfSize)
             var dSum = 0f
-            var behind = false
             for (v in 0..3) {
-                val wx = shCornersX[v] - camX
-                val wy = shadowFloorY - camY
-                val wz = shCornersZ[v] - camZ
+                val wx = cxArr[v] - camX
+                val wy = yWorld - camY
+                val wz = czArr[v] - camZ
                 val cz = wx * fx + wy * fy + wz * fz
-                if (cz < 0.16f) {
-                    behind = true
-                    break
-                }
+                if (cz < 0.16f) return
                 val vx = wx * rx + wz * rz
                 val vy = wx * ux + wy * uy + wz * uz
                 val sc = focal / cz
@@ -1002,55 +1047,98 @@ object VoxelRenderer {
                 instSy[v] = cy - vy * sc
                 dSum += cz
             }
-            if (!behind) {
-                facePool.add(
-                    ProjectedFace(
-                        x0 = instSx[0], y0 = instSy[0],
-                        x1 = instSx[1], y1 = instSy[1],
-                        x2 = instSx[2], y2 = instSy[2],
-                        x3 = instSx[3], y3 = instSy[3],
-                        depth = dSum * 0.25f + 0.04f,
-                        color = Color.Black.copy(alpha = shAlpha),
-                        accent = Color.Transparent,
-                        block = null,
-                        faceKind = 0,
-                        isTargeted = false,
-                        isInstancedProp = true
-                    )
+            facePool.add(
+                ProjectedFace(
+                    x0 = instSx[0], y0 = instSy[0],
+                    x1 = instSx[1], y1 = instSy[1],
+                    x2 = instSx[2], y2 = instSy[2],
+                    x3 = instSx[3], y3 = instSy[3],
+                    depth = dSum * 0.25f + depthBias,
+                    color = color,
+                    accent = Color.Transparent,
+                    block = null,
+                    faceKind = 0,
+                    isTargeted = false,
+                    isInstancedProp = true
                 )
+            )
+        }
+
+        // Soft dual-layer contact shadow on floor OR animated ripple ring on water surface
+        if (item.inWater) {
+            val pulse = ((cloudTime * 1.4f + item.spinPhase) % 1f)
+            val rippleR = 0.16f + pulse * 0.22f
+            val rippleA = (1f - pulse) * 0.26f
+            emitFloorQuad(item.y + 0.14f, rippleR, Color(0xFFD8F0FF).copy(alpha = rippleA), 0.03f)
+            emitFloorQuad(item.y + 0.135f, 0.14f, Color.Black.copy(alpha = 0.14f), 0.04f)
+        } else {
+            val checkY = floor((item.y - 0.05f).toDouble()).toInt()
+            val shadowBlock = world.getBlock(bx, checkY, bz)
+            val shadowBelow = world.getBlock(bx, checkY - 1, bz)
+            val shadowFloorY = when {
+                shadowBlock.isSolid -> checkY + surfaceHeightOf(shadowBlock) + 0.015f
+                shadowBelow.isSolid -> (checkY - 1) + surfaceHeightOf(shadowBelow) + 0.015f
+                else -> Float.NaN
+            }
+            if (shadowFloorY.isFinite()) {
+                val shDist = (item.y + bob - shadowFloorY).coerceIn(0f, 2.2f)
+                val outerR = (0.23f - shDist * 0.06f).coerceAtLeast(0.09f)
+                val innerR = outerR * 0.60f
+                val fade = (1f - shDist / 2.2f).coerceIn(0.15f, 1f)
+                emitFloorQuad(shadowFloorY, outerR, Color.Black.copy(alpha = 0.16f * fade), 0.048f)
+                emitFloorQuad(shadowFloorY + 0.004f, innerR, Color.Black.copy(alpha = 0.26f * fade), 0.042f)
             }
         }
 
+        val cyItem = item.y + bob
+        val specInfo = item.blockType?.let { MinecraftTextures.getSpecularity(it, it == BlockType.REDSTONE_WIRE || it == BlockType.REDSTONE_LAMP) }
+
         fun emitMiniBox(
-            centerX: Float, centerY: Float, centerZ: Float,
+            offsetX: Float, offsetY: Float, offsetZ: Float,
             halfX: Float, halfY: Float, halfZ: Float,
             block: BlockType?,
             solidTop: Color = Color.White,
             solidSide: Color = Color.White,
-            solidBottom: Color = Color.White
+            solidBottom: Color = Color.White,
+            extraPitch: Float = 0f
         ) {
             val sx = FloatArray(4)
             val sy = FloatArray(4)
+            val cosEP = if (extraPitch != 0f) cos(extraPitch) else 1f
+            val sinEP = if (extraPitch != 0f) sin(extraPitch) else 0f
+
             for (f in 0..5) {
                 val n = FACE_NORMALS[f]
-                val rnx = n[0] * cosR + n[2] * sinR
-                val rny = n[1].toFloat()
-                val rnz = -n[0] * sinR + n[2] * cosR
-                val fcx = centerX + rnx * (if (n[0] != 0) halfX else halfZ) - camX
-                val fcy = centerY + rny * halfY - camY
-                val fcz = centerZ + rnz * (if (n[0] != 0) halfX else halfZ) - camZ
+                val n1y = n[1] * cosEP - n[2] * sinEP
+                val n1z = n[1] * sinEP + n[2] * cosEP
+                val rnx = rotVecX(n[0].toFloat(), n1y, n1z)
+                val rny = rotVecY(n[0].toFloat(), n1y, n1z)
+                val rnz = rotVecZ(n[0].toFloat(), n1y, n1z)
+
+                val oxRot = rotVecX(offsetX, offsetY, offsetZ)
+                val oyRot = rotVecY(offsetX, offsetY, offsetZ)
+                val ozRot = rotVecZ(offsetX, offsetY, offsetZ)
+                val faceExt = if (n[0] != 0) halfX else if (n[1] != 0) halfY else halfZ
+                val fcx = item.x + oxRot + rnx * faceExt - camX
+                val fcy = cyItem + oyRot + rny * faceExt - camY
+                val fcz = item.z + ozRot + rnz * faceExt - camZ
                 if (fcx * rnx + fcy * rny + fcz * rnz >= 0f) continue
 
                 val verts = FACE_VERTS[f]
                 var dSum = 0f
                 var behind = false
                 for (v in 0..3) {
-                    val lx = (verts[v * 3] - 0.5f) * 2f * halfX
-                    val ly = (verts[v * 3 + 1] - 0.5f) * 2f * halfY
-                    val lz = (verts[v * 3 + 2] - 0.5f) * 2f * halfZ
-                    val wx = centerX + (lx * cosR + lz * sinR) - camX
-                    val wy = centerY + ly - camY
-                    val wz = centerZ + (-lx * sinR + lz * cosR) - camZ
+                    val lx0 = (verts[v * 3] - 0.5f) * 2f * halfX
+                    val ly0 = (verts[v * 3 + 1] - 0.5f) * 2f * halfY
+                    val lz0 = (verts[v * 3 + 2] - 0.5f) * 2f * halfZ
+                    val lyP = ly0 * cosEP - lz0 * sinEP
+                    val lzP = ly0 * sinEP + lz0 * cosEP
+                    val lx = offsetX + lx0
+                    val ly = offsetY + lyP
+                    val lz = offsetZ + lzP
+                    val wx = item.x + rotVecX(lx, ly, lz) - camX
+                    val wy = cyItem + rotVecY(lx, ly, lz) - camY
+                    val wz = item.z + rotVecZ(lx, ly, lz) - camZ
                     val cz = wx * fx + wy * fy + wz * fz
                     if (cz < 0.16f) {
                         behind = true
@@ -1073,8 +1161,11 @@ object VoxelRenderer {
 
                 val avgDepth = dSum * 0.25f
                 val ndotl = (rnx * sunLx + rny * sunLy + rnz * sunLz).coerceIn(0f, 1f)
-                val shade = (if (isDay) 0.68f else 0.42f) + ndotl * (if (isDay) 0.36f else 0.22f)
+                val baseLight = if (isDay) 0.62f else 0.34f
+                val sunTerm = ndotl * (if (isDay) 0.42f else 0.20f)
+                val shade = (baseLight + sunTerm - overheadOcc + torchBoost).coerceIn(0.24f, 1.15f)
                 val fogT = ((avgDepth - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.72f)
+                val warmTint = if (torchBoost > 0.1f && !isDay) torchBoost * 0.28f else 0f
 
                 if (block != null) {
                     val baseCol = when (f) {
@@ -1082,10 +1173,36 @@ object VoxelRenderer {
                         1 -> block.bottomColor
                         else -> block.sideColor
                     }
-                    val shaded = shadeColor(baseCol, shade)
+                    var shaded = shadeColor(baseCol, shade)
+                    if (warmTint > 0.01f) {
+                        shaded = lerp(shaded, Color(0xFFFFB74D), warmTint)
+                    }
                     val isLitBlock = block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE ||
                         block == BlockType.REDSTONE_BLOCK || block == BlockType.REDSTONE_TORCH
                     val finalCol = if (isLitBlock) baseCol else lerp(shaded, fogColor, fogT)
+
+                    // Real-time PBR specular & Fresnel glint as the dropped block rotates
+                    var specAlpha = 0f
+                    var fresnelAlpha = 0f
+                    var specColor = Color.White
+                    if (specInfo != null && specInfo.isGlossyOrMetallic && avgDepth < 11f) {
+                        val distV = sqrt(fcx * fcx + fcy * fcy + fcz * fcz).coerceAtLeast(0.01f)
+                        val vux = -fcx / distV
+                        val vuy = -fcy / distV
+                        val vuz = -fcz / distV
+                        val ndotv = (vux * rnx + vuy * rny + vuz * rnz).coerceIn(0f, 1f)
+                        val hx = sunLx + vux
+                        val hy = sunLy + vuy
+                        val hz = sunLz + vuz
+                        val hLen = sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(0.001f)
+                        val ndoth = ((hx * rnx + hy * rny + hz * rnz) / hLen).coerceIn(0f, 1f)
+                        val shininess = ((1f - specInfo.roughness) * (1f - specInfo.roughness) * 72f).coerceIn(4f, 64f)
+                        val dayMult = if (isDay) 1f else 0.45f
+                        specAlpha = (ndoth.pow(shininess) * (1f - specInfo.roughness * 0.5f) * 0.52f * dayMult).coerceIn(0f, 0.52f)
+                        fresnelAlpha = ((1f - ndotv).pow(3f) * (0.14f + specInfo.metallic * 0.28f) * dayMult).coerceIn(0f, 0.36f)
+                        specColor = specInfo.specularColor
+                    }
+
                     facePool.add(
                         ProjectedFace(
                             x0 = sx[0], y0 = sy[0],
@@ -1098,12 +1215,16 @@ object VoxelRenderer {
                             block = block,
                             faceKind = when (f) { 0 -> 0; 1 -> 2; else -> 1 },
                             isTargeted = false,
-                            shadeFactor = shade.coerceIn(0.32f, 1.08f),
+                            shadeFactor = shade,
                             fogAlpha = fogT,
                             fogColor = fogColor,
+                            warmGlow = warmTint,
                             isPowered = block == BlockType.REDSTONE_WIRE || block == BlockType.REDSTONE_LAMP,
                             cardinalFace = f,
-                            variant = item.id and 3
+                            variant = item.id and 3,
+                            specAlpha = specAlpha,
+                            fresnelAlpha = fresnelAlpha,
+                            specColor = specColor
                         )
                     )
                 } else {
@@ -1112,7 +1233,11 @@ object VoxelRenderer {
                         1 -> solidBottom
                         else -> solidSide
                     }
-                    val finalCol = lerp(shadeColor(baseCol, shade), fogColor, fogT)
+                    var shaded = shadeColor(baseCol, shade)
+                    if (warmTint > 0.01f) {
+                        shaded = lerp(shaded, Color(0xFFFFB74D), warmTint)
+                    }
+                    val finalCol = lerp(shaded, fogColor, fogT)
                     facePool.add(
                         ProjectedFace(
                             x0 = sx[0], y0 = sy[0],
@@ -1132,68 +1257,127 @@ object VoxelRenderer {
             }
         }
 
-        val cyItem = item.y + bob
-        val blockType = item.blockType
-        val foodType = item.foodType
-        when {
-            blockType != null -> {
-                val halfY = when (blockType) {
-                    BlockType.REDSTONE_WIRE -> 0.055f
-                    BlockType.BED -> 0.11f
-                    else -> 0.165f
-                }
-                emitMiniBox(item.x, cyItem, item.z, 0.165f, halfY, 0.165f, block = blockType)
-                if (item.count > 1) {
-                    val ox = 0.09f * cosR
-                    val oz = -0.09f * sinR
-                    emitMiniBox(item.x + ox, cyItem + 0.07f, item.z + oz, 0.125f, halfY * 0.78f, 0.125f, block = blockType)
-                }
-            }
-            foodType == FoodType.APPLE -> {
-                emitMiniBox(
-                    item.x, cyItem, item.z, 0.14f, 0.14f, 0.13f, block = null,
-                    solidTop = Color(0xFFE53935), solidSide = Color(0xFFC62828), solidBottom = Color(0xFF9E1E1E)
-                )
-                emitMiniBox(
-                    item.x, cyItem + 0.165f, item.z, 0.03f, 0.045f, 0.03f, block = null,
-                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E)
-                )
-                emitMiniBox(
-                    item.x + 0.06f * cosR, cyItem + 0.175f, item.z - 0.06f * sinR, 0.055f, 0.025f, 0.035f, block = null,
-                    solidTop = Color(0xFF55B83B), solidSide = Color(0xFF3E9427), solidBottom = Color(0xFF2D6E1C)
-                )
-            }
-            foodType == FoodType.GOLDEN_APPLE -> {
-                emitMiniBox(
-                    item.x, cyItem, item.z, 0.145f, 0.145f, 0.135f, block = null,
-                    solidTop = Color(0xFFFFEA61), solidSide = Color(0xFFF5B822), solidBottom = Color(0xFFC98A0E)
-                )
-                emitMiniBox(
-                    item.x, cyItem + 0.17f, item.z, 0.03f, 0.045f, 0.03f, block = null,
-                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E)
-                )
-                val wx = item.x - camX
-                val wy = cyItem - camY
-                val wz = item.z - camZ
-                val cz = wx * fx + wy * fy + wz * fz
-                if (cz > 0.25f) {
-                    val sc = focal / cz
-                    EmissiveBloomRenderer.addSource(
-                        cx + (wx * rx + wz * rz) * sc,
-                        cy - (wx * ux + wy * uy + wz * uz) * sc,
-                        (0.45f * sc).coerceIn(14f, 64f),
-                        EmissiveBloomRenderer.TINT_GLOWSTONE,
-                        0.45f
-                    )
-                }
-            }
-            foodType == FoodType.COOKED_BEEF -> {
-                emitMiniBox(
-                    item.x, cyItem, item.z, 0.18f, 0.075f, 0.125f, block = null,
-                    solidTop = Color(0xFF8D4F2F), solidSide = Color(0xFF6E3B20), solidBottom = Color(0xFF572C16)
+        // Helper to register HDR emissive bloom directly at the item's world center
+        fun emitItemBloom(tintIdx: Int, radiusWorld: Float, intensity: Float) {
+            val wx = item.x - camX
+            val wy = cyItem - camY
+            val wz = item.z - camZ
+            val cz = wx * fx + wy * fy + wz * fz
+            if (cz > 0.25f && cz < 14f) {
+                val sc = focal / cz
+                val pulse = 0.90f + 0.10f * sin(cloudTime * 4.5f + item.spinPhase)
+                EmissiveBloomRenderer.addSource(
+                    cx + (wx * rx + wz * rz) * sc,
+                    cy - (wx * ux + wy * uy + wz * uz) * sc,
+                    (radiusWorld * sc).coerceIn(12f, 68f),
+                    tintIdx,
+                    intensity * pulse
                 )
             }
         }
+
+        val blockType = item.blockType
+        val foodType = item.foodType
+        when {
+            blockType == BlockType.TORCH_BLOCK -> {
+                // Realistic miniature wooden torch with glowing amber flame tip
+                emitMiniBox(0f, -0.02f, 0f, 0.036f, 0.145f, 0.036f, block = null,
+                    solidTop = Color(0xFF9C7245), solidSide = Color(0xFF7D5832), solidBottom = Color(0xFF5D3F22))
+                emitMiniBox(0f, 0.13f, 0f, 0.048f, 0.048f, 0.048f, block = null,
+                    solidTop = Color(0xFFFFF59D), solidSide = Color(0xFFFFB74D), solidBottom = Color(0xFFFF8F00))
+                emitItemBloom(EmissiveBloomRenderer.TINT_TORCH, 0.42f, if (isDay) 0.30f else 0.58f)
+            }
+            blockType == BlockType.REDSTONE_TORCH -> {
+                emitMiniBox(0f, -0.02f, 0f, 0.035f, 0.14f, 0.035f, block = null,
+                    solidTop = Color(0xFF8C6239), solidSide = Color(0xFF6B4B2B), solidBottom = Color(0xFF51371E))
+                emitMiniBox(0f, 0.125f, 0f, 0.046f, 0.046f, 0.046f, block = null,
+                    solidTop = Color(0xFFFF8A80), solidSide = Color(0xFFFF2B2B), solidBottom = Color(0xFFC62828))
+                emitItemBloom(EmissiveBloomRenderer.TINT_REDSTONE, 0.40f, if (isDay) 0.32f else 0.62f)
+            }
+            blockType == BlockType.LEVER -> {
+                emitMiniBox(0f, -0.05f, 0f, 0.105f, 0.045f, 0.085f, block = BlockType.COBBLESTONE)
+                emitMiniBox(0f, 0.06f, 0.02f, 0.028f, 0.115f, 0.028f, block = null,
+                    solidTop = Color(0xFF9C7245), solidSide = Color(0xFF7D5832), solidBottom = Color(0xFF5D3F22),
+                    extraPitch = 0.48f)
+                emitMiniBox(0f, 0.155f, 0.07f, 0.036f, 0.032f, 0.036f, block = null,
+                    solidTop = Color(0xFFCF2E2E), solidSide = Color(0xFFA02020), solidBottom = Color(0xFF7A1515))
+            }
+            blockType == BlockType.REDSTONE_WIRE -> {
+                // Low organic mound of glowing crimson redstone dust
+                emitMiniBox(0f, -0.035f, 0f, 0.145f, 0.035f, 0.145f, block = null,
+                    solidTop = Color(0xFFFF3838), solidSide = Color(0xFFC61D1D), solidBottom = Color(0xFF8E1111))
+                emitMiniBox(0.02f, 0.01f, -0.015f, 0.075f, 0.032f, 0.075f, block = null,
+                    solidTop = Color(0xFFFF6B6B), solidSide = Color(0xFFE52222), solidBottom = Color(0xFFA51616))
+                if (item.count > 1) {
+                    emitMiniBox(-0.08f, -0.01f, 0.06f, 0.065f, 0.028f, 0.065f, block = null,
+                        solidTop = Color(0xFFFF5252), solidSide = Color(0xFFD31E1E), solidBottom = Color(0xFF991212))
+                }
+                emitItemBloom(EmissiveBloomRenderer.TINT_REDSTONE, 0.34f, if (isDay) 0.24f else 0.48f)
+            }
+            blockType == BlockType.RED_FLOWER -> {
+                emitMiniBox(0f, -0.04f, 0f, 0.022f, 0.12f, 0.022f, block = null,
+                    solidTop = Color(0xFF55A83A), solidSide = Color(0xFF3E8428), solidBottom = Color(0xFF2D651B))
+                emitMiniBox(0f, 0.10f, 0f, 0.088f, 0.052f, 0.088f, block = null,
+                    solidTop = Color(0xFFFF4A42), solidSide = Color(0xFFD82B24), solidBottom = Color(0xFFA31D18))
+                emitMiniBox(0f, 0.145f, 0f, 0.038f, 0.022f, 0.038f, block = null,
+                    solidTop = Color(0xFF2B2020), solidSide = Color(0xFF1F1616), solidBottom = Color(0xFF171010))
+            }
+            blockType == BlockType.TALL_GRASS -> {
+                emitMiniBox(-0.035f, 0f, 0f, 0.026f, 0.135f, 0.095f, block = null,
+                    solidTop = Color(0xFF7CD458), solidSide = Color(0xFF54A838), solidBottom = Color(0xFF3B7F24))
+                emitMiniBox(0.035f, -0.015f, 0.01f, 0.095f, 0.115f, 0.026f, block = null,
+                    solidTop = Color(0xFF6BC448), solidSide = Color(0xFF4B9930), solidBottom = Color(0xFF347320))
+            }
+            blockType != null -> {
+                val halfY = if (blockType == BlockType.BED) 0.10f else 0.155f
+                val halfXZ = if (blockType == BlockType.BED) 0.14f else 0.155f
+                emitMiniBox(0f, 0f, 0f, halfXZ, halfY, halfXZ, block = blockType)
+                if (item.count > 1) {
+                    emitMiniBox(0.09f, 0.065f, -0.05f, halfXZ * 0.78f, halfY * 0.78f, halfXZ * 0.78f, block = blockType)
+                }
+                if (item.count >= 12) {
+                    emitMiniBox(-0.085f, -0.045f, 0.065f, halfXZ * 0.68f, halfY * 0.68f, halfXZ * 0.68f, block = blockType)
+                }
+                when (blockType) {
+                    BlockType.GLOWSTONE -> emitItemBloom(EmissiveBloomRenderer.TINT_GLOWSTONE, 0.50f, if (isDay) 0.30f else 0.60f)
+                    BlockType.REDSTONE_BLOCK -> emitItemBloom(EmissiveBloomRenderer.TINT_REDSTONE, 0.42f, if (isDay) 0.25f else 0.52f)
+                    BlockType.DIAMOND_ORE -> emitItemBloom(EmissiveBloomRenderer.TINT_DIAMOND, 0.32f, if (isDay) 0.18f else 0.38f)
+                    BlockType.EMERALD_ORE -> emitItemBloom(EmissiveBloomRenderer.TINT_EMERALD, 0.32f, if (isDay) 0.18f else 0.38f)
+                    BlockType.REDSTONE_ORE -> emitItemBloom(EmissiveBloomRenderer.TINT_REDSTONE, 0.30f, if (isDay) 0.16f else 0.34f)
+                    else -> Unit
+                }
+            }
+            foodType == FoodType.APPLE -> {
+                emitMiniBox(0f, 0f, 0f, 0.135f, 0.135f, 0.128f, block = null,
+                    solidTop = Color(0xFFEF473A), solidSide = Color(0xFFC62828), solidBottom = Color(0xFF911B1B))
+                emitMiniBox(0f, 0.16f, 0f, 0.026f, 0.042f, 0.026f, block = null,
+                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E))
+                emitMiniBox(0.055f, 0.17f, 0f, 0.052f, 0.022f, 0.032f, block = null,
+                    solidTop = Color(0xFF5AC23E), solidSide = Color(0xFF3E9427), solidBottom = Color(0xFF2D6E1C))
+            }
+            foodType == FoodType.GOLDEN_APPLE -> {
+                emitMiniBox(0f, 0f, 0f, 0.14f, 0.14f, 0.132f, block = null,
+                    solidTop = Color(0xFFFFEA61), solidSide = Color(0xFFF5B822), solidBottom = Color(0xFFC98A0E))
+                emitMiniBox(0f, 0.165f, 0f, 0.028f, 0.042f, 0.028f, block = null,
+                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E))
+                emitItemBloom(EmissiveBloomRenderer.TINT_GLOWSTONE, 0.45f, 0.45f)
+            }
+            foodType == FoodType.COOKED_BEEF -> {
+                emitMiniBox(0f, 0f, 0f, 0.175f, 0.068f, 0.118f, block = null,
+                    solidTop = Color(0xFF9C5935), solidSide = Color(0xFF6E3B20), solidBottom = Color(0xFF4F2712))
+                emitMiniBox(0.02f, 0.032f, 0f, 0.11f, 0.038f, 0.065f, block = null,
+                    solidTop = Color(0xFFC47A52), solidSide = Color(0xFF8C4C2C), solidBottom = Color(0xFF6E3B20))
+            }
+        }
+    }
+
+    private fun surfaceHeightOf(block: BlockType): Float = when (block) {
+        BlockType.BED -> 0.56f
+        BlockType.REDSTONE_WIRE -> 0.08f
+        BlockType.REDSTONE_TORCH -> 0.68f
+        BlockType.LEVER, BlockType.LEVER_ON -> 0.58f
+        BlockType.REDSTONE_ENGINE -> 0.78f
+        else -> 1f
     }
 
     /**

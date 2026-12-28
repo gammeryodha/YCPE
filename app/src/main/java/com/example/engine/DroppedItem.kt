@@ -22,7 +22,13 @@ data class DroppedItem(
     val age: Float = 0f,
     val pickupDelay: Float = 0.28f,
     val spinPhase: Float = 0f,
-    val onGround: Boolean = false
+    val onGround: Boolean = false,
+    val inWater: Boolean = false,
+    val rotX: Float = 0f,
+    val rotZ: Float = 0f,
+    val angularX: Float = 0f,
+    val angularZ: Float = 0f,
+    val landedSoundPlayed: Boolean = false
 ) {
     val displayName: String
         get() = blockType?.displayName ?: foodType?.displayName ?: "Item"
