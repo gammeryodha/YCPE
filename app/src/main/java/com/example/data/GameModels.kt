@@ -97,6 +97,7 @@ sealed class HotbarSlot {
     data class Block(val blockType: BlockType, val count: Int = 64) : HotbarSlot()
     data class Tool(val toolType: ToolType) : HotbarSlot()
     data class Food(val foodType: FoodType, val count: Int = 4) : HotbarSlot()
+    data object Empty : HotbarSlot()
     data object InventoryMore : HotbarSlot()
 }
 

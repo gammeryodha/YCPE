@@ -27,7 +27,7 @@ class VoxelWorld(
 ) {
     private val blocks = IntArray(WORLD_SIZE_X * WORLD_SIZE_Y * WORLD_SIZE_Z)
     private val deltas = LinkedHashMap<Int, Int>()
-    private val seedHash: Long = seed.fold(1125899906842597L) { acc, c -> acc * 31L + c.code }
+    val seedHash: Long = seed.fold(1125899906842597L) { acc, c -> acc * 31L + c.code }
 
     var version: Int = 0
         private set

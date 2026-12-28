@@ -69,12 +69,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.SummonRequest
 import com.example.data.BlockType
+import com.example.data.FoodType
 import com.example.data.GameMode
 import com.example.data.GameSettings
 import com.example.data.HotbarSlot
 import com.example.data.SavedWorld
 import com.example.data.ToolType
 import com.example.engine.BlockParticle
+import com.example.engine.DroppedItem
+import com.example.engine.LootDropTable
 import com.example.engine.MobEngine
 import com.example.engine.MobEntity
 import com.example.engine.MobKind
@@ -85,6 +88,10 @@ import com.example.engine.SoundManager
 import com.example.engine.VoxelPhysics
 import com.example.engine.VoxelRenderer
 import com.example.engine.VoxelWorld
+import com.example.engine.WORLD_MAX_X
+import com.example.engine.WORLD_MAX_Z
+import com.example.engine.WORLD_MIN_X
+import com.example.engine.WORLD_MIN_Z
 import com.example.ui.components.PixelBubblesRow
 import com.example.ui.components.PixelFoodIcon
 import com.example.ui.components.PixelHeartsRow
@@ -145,7 +152,8 @@ fun GameplayHudScreen(
     teleportNonce: Int,
     onSyncKinematics: (PlayerKinematics) -> Unit,
     onTakeDamage: (Int, String) -> Unit,
-    onMineBlockSuccess: (BlockType) -> Unit,
+    onCollectDroppedBlock: (BlockType, Int, BlockType?) -> Int,
+    onCollectDroppedFood: (FoodType, Int) -> Int,
     onPlaceBlockSuccess: () -> Unit,
     onEatFood: () -> Unit,
     onSleepInBed: () -> Unit,
@@ -183,6 +191,8 @@ fun GameplayHudScreen(
     var lavaTimer by remember { mutableFloatStateOf(0f) }
     var frameTick by remember { mutableIntStateOf(0) }
     val particles = remember { mutableStateListOf<BlockParticle>() }
+    val droppedItems = remember(world.id) { mutableStateListOf<DroppedItem>() }
+    var nextDropId by remember(world.id) { mutableIntStateOf(1) }
 
     val mobs = remember(world.id) {
         mutableStateListOf<MobEntity>().apply {
@@ -243,6 +253,57 @@ fun GameplayHudScreen(
         }
     }
 
+    val spawnLootForBlock: (Int, Int, Int, BlockType, Float) -> Unit = { bx, by, bz, block, upwardBoost ->
+        val rng = Random(bx * 197 + by * 41 + bz * 67 + frameTick + nextDropId)
+        val entries = LootDropTable.dropsForBlock(block, rng)
+        entries.forEach { entry ->
+            if (droppedItems.size >= 96) {
+                droppedItems.removeAt(0)
+            }
+            droppedItems.add(
+                DroppedItem(
+                    id = nextDropId++,
+                    x = bx + 0.5f,
+                    y = by + 0.36f,
+                    z = bz + 0.5f,
+                    vx = (rng.nextFloat() - 0.5f) * 2.4f,
+                    vy = 3.2f + rng.nextFloat() * 1.1f + upwardBoost,
+                    vz = (rng.nextFloat() - 0.5f) * 2.4f,
+                    blockType = entry.blockType,
+                    foodType = entry.foodType,
+                    count = entry.count,
+                    sourceBlock = block,
+                    pickupDelay = 0.28f,
+                    spinPhase = rng.nextFloat() * 6.283f
+                )
+            )
+        }
+    }
+
+    val spawnMobLoot: (MobKind, Float, Float, Float) -> Unit = { kind, mx, my, mz ->
+        if (!kind.isHostile) {
+            val rng = Random(nextDropId * 31 + frameTick)
+            if (droppedItems.size >= 96) {
+                droppedItems.removeAt(0)
+            }
+            droppedItems.add(
+                DroppedItem(
+                    id = nextDropId++,
+                    x = mx,
+                    y = my + 0.38f,
+                    z = mz,
+                    vx = (rng.nextFloat() - 0.5f) * 2.0f,
+                    vy = 3.6f,
+                    vz = (rng.nextFloat() - 0.5f) * 2.0f,
+                    foodType = FoodType.COOKED_BEEF,
+                    count = 1,
+                    pickupDelay = 0.28f,
+                    spinPhase = rng.nextFloat() * 6.283f
+                )
+            )
+        }
+    }
+
     // Real-time game loop driven by vsync frames
     LaunchedEffect(isPaused, voxelWorld, world.gameMode, world.difficulty, world.isDay, settings.autoJump, sprintActive) {
         if (isPaused) return@LaunchedEffect
@@ -291,6 +352,155 @@ fun GameplayHudScreen(
 
                 if (hurtFlash > 0f) {
                     hurtFlash = (hurtFlash - dt * 2.6f).coerceAtLeast(0f)
+                }
+
+                // Physics, bounce, magnetic pull, and auto-pickup for 3D dropped loot items
+                if (droppedItems.isNotEmpty()) {
+                    val pxCenter = kinematics.x
+                    val pyCenter = kinematics.y + 0.65f
+                    val pzCenter = kinematics.z
+                    val dIter = droppedItems.listIterator()
+                    while (dIter.hasNext()) {
+                        val item = dIter.next()
+                        val nextAge = item.age + dt
+                        if (nextAge > 60f) {
+                            dIter.remove()
+                            continue
+                        }
+                        val nextDelay = (item.pickupDelay - dt).coerceAtLeast(0f)
+                        val dx = pxCenter - item.x
+                        val dy = pyCenter - item.y
+                        val dz = pzCenter - item.z
+                        val distSq = dx * dx + dy * dy + dz * dz
+
+                        if (!isDead && nextDelay <= 0f && distSq < 2.65f * 2.65f) {
+                            val dist = sqrt(distSq).coerceAtLeast(0.05f)
+                            if (dist < 1.18f) {
+                                val collected = when {
+                                    item.blockType != null -> onCollectDroppedBlock(item.blockType, item.count, item.sourceBlock)
+                                    item.foodType != null -> onCollectDroppedFood(item.foodType, item.count)
+                                    else -> 0
+                                }
+                                if (collected > 0) {
+                                    soundManager.playPickup()
+                                    repeat(3) { sIdx ->
+                                        particles.add(
+                                            BlockParticle(
+                                                x = item.x + (sIdx - 1) * 0.1f,
+                                                y = item.y + 0.18f,
+                                                z = item.z + (if (sIdx == 1) 0.1f else -0.06f),
+                                                vx = (sIdx - 1) * 0.8f,
+                                                vy = 1.6f,
+                                                vz = (if (sIdx == 1) 0.8f else -0.5f),
+                                                color = Color(0xFFFFF59D),
+                                                life = 0.45f,
+                                                size = 0.065f
+                                            )
+                                        )
+                                    }
+                                    if (collected >= item.count) {
+                                        dIter.remove()
+                                    } else {
+                                        dIter.set(item.copy(count = item.count - collected, age = nextAge, pickupDelay = 0.6f))
+                                    }
+                                } else {
+                                    dIter.set(item.copy(age = nextAge, pickupDelay = 0.75f))
+                                }
+                                continue
+                            } else {
+                                val pull = (6.8f * (1f - dist / 3.2f) + 2.2f) * dt
+                                dIter.set(
+                                    item.copy(
+                                        x = item.x + (dx / dist) * pull,
+                                        y = item.y + (dy / dist) * pull,
+                                        z = item.z + (dz / dist) * pull,
+                                        vx = 0f,
+                                        vy = 0f,
+                                        vz = 0f,
+                                        age = nextAge,
+                                        pickupDelay = nextDelay,
+                                        onGround = false
+                                    )
+                                )
+                                continue
+                            }
+                        }
+
+                        var ix = item.x
+                        var iy = item.y
+                        var iz = item.z
+                        var ivx = item.vx
+                        var ivy = item.vy
+                        var ivz = item.vz
+                        var ground = item.onGround
+
+                        val belowBx = floor(ix.toDouble()).toInt()
+                        val belowBz = floor(iz.toDouble()).toInt()
+                        val belowBy = floor((iy - 0.06f).toDouble()).toInt()
+                        if (ground && !voxelWorld.getBlock(belowBx, belowBy, belowBz).isSolid) {
+                            ground = false
+                        }
+
+                        if (!ground) {
+                            ivy = (ivy - 14.5f * dt).coerceAtLeast(-11f)
+                        }
+
+                        val nextX = (ix + ivx * dt).coerceIn(WORLD_MIN_X + 0.25f, WORLD_MAX_X + 0.75f)
+                        if (voxelWorld.getBlock(floor(nextX.toDouble()).toInt(), floor((iy + 0.1f).toDouble()).toInt(), floor(iz.toDouble()).toInt()).isSolid) {
+                            ivx *= -0.35f
+                        } else {
+                            ix = nextX
+                        }
+
+                        val nextZ = (iz + ivz * dt).coerceIn(WORLD_MIN_Z + 0.25f, WORLD_MAX_Z + 0.75f)
+                        if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), floor((iy + 0.1f).toDouble()).toInt(), floor(nextZ.toDouble()).toInt()).isSolid) {
+                            ivz *= -0.35f
+                        } else {
+                            iz = nextZ
+                        }
+
+                        if (!ground) {
+                            val nextY = iy + ivy * dt
+                            if (ivy <= 0f) {
+                                val checkFloorY = floor((nextY - 0.04f).toDouble()).toInt()
+                                if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), checkFloorY, floor(iz.toDouble()).toInt()).isSolid) {
+                                    iy = checkFloorY + 1.04f
+                                    if (abs(ivy) > 1.8f) {
+                                        ivy = -ivy * 0.34f
+                                        ivx *= 0.78f
+                                        ivz *= 0.78f
+                                    } else {
+                                        ivy = 0f
+                                        ground = true
+                                    }
+                                } else {
+                                    iy = nextY.coerceAtLeast(1.04f)
+                                }
+                            } else {
+                                val checkCeilY = floor((nextY + 0.32f).toDouble()).toInt()
+                                if (voxelWorld.getBlock(floor(ix.toDouble()).toInt(), checkCeilY, floor(iz.toDouble()).toInt()).isSolid) {
+                                    ivy = 0f
+                                } else {
+                                    iy = nextY
+                                }
+                            }
+                        } else {
+                            ivx *= 0.80f
+                            ivz *= 0.80f
+                            if (abs(ivx) < 0.02f) ivx = 0f
+                            if (abs(ivz) < 0.02f) ivz = 0f
+                        }
+
+                        dIter.set(
+                            item.copy(
+                                x = ix, y = iy, z = iz,
+                                vx = ivx, vy = ivy, vz = ivz,
+                                age = nextAge,
+                                pickupDelay = nextDelay,
+                                onGround = ground
+                            )
+                        )
+                    }
                 }
 
                 if (!isDead) {
@@ -374,8 +584,9 @@ fun GameplayHudScreen(
                     if (mobEvents.mobHitByArrow) {
                         soundManager.playMobHit()
                     }
-                    mobEvents.killedMobs.forEach { killedKind ->
-                        onMobKilled(killedKind)
+                    mobEvents.killedMobs.forEach { killed ->
+                        spawnMobLoot(killed.kind, killed.x, killed.y, killed.z)
+                        onMobKilled(killed.kind)
                     }
                     if (mobEvents.explosions.isNotEmpty()) {
                         soundManager.playExplosion()
@@ -383,6 +594,9 @@ fun GameplayHudScreen(
                             val destroyed = voxelWorld.explodeAt(ex, ey, ez, radius = 2)
                             destroyed.take(12).forEach { (blockType, pos) ->
                                 spawnParticles(pos.first, pos.second, pos.third, blockType, 2)
+                                if (blockType != BlockType.TNT) {
+                                    spawnLootForBlock(pos.first, pos.second, pos.third, blockType, 0.9f)
+                                }
                             }
                         }
                     }
@@ -408,8 +622,8 @@ fun GameplayHudScreen(
                     if (rsEvents.enginePulsed) {
                         soundManager.playEnginePulse()
                     }
-                    rsEvents.extractedBlocks.forEach { extractedBlock ->
-                        onMineBlockSuccess(extractedBlock)
+                    rsEvents.extractedBlocks.forEach { ext ->
+                        spawnLootForBlock(ext.x, ext.y, ext.z, ext.block, 1.1f)
                     }
                     if (rsEvents.particles.isNotEmpty()) {
                         particles.addAll(rsEvents.particles)
@@ -420,6 +634,9 @@ fun GameplayHudScreen(
                             val destroyed = voxelWorld.explodeAt(tx, ty, tz, radius = 2)
                             destroyed.take(10).forEach { (b, pos) ->
                                 spawnParticles(pos.first, pos.second, pos.third, b, 2)
+                                if (b != BlockType.TNT) {
+                                    spawnLootForBlock(pos.first, pos.second, pos.third, b, 0.9f)
+                                }
                             }
                         }
                     }
@@ -447,7 +664,7 @@ fun GameplayHudScreen(
         } else null
     }
 
-    val activeHotbarSlot = hotbar.getOrNull(selectedSlotIndex) ?: HotbarSlot.Block(BlockType.GRASS)
+    val activeHotbarSlot = hotbar.getOrNull(selectedSlotIndex) ?: HotbarSlot.Empty
 
     val detonateTnt: (Int, Int, Int) -> Unit = { tx, ty, tz ->
         soundManager.playExplosion()
@@ -455,6 +672,9 @@ fun GameplayHudScreen(
         spawnParticles(tx, ty, tz, BlockType.TNT, 12)
         destroyed.take(10).forEach { (b, pos) ->
             spawnParticles(pos.first, pos.second, pos.third, b, 2)
+            if (b != BlockType.TNT) {
+                spawnLootForBlock(pos.first, pos.second, pos.third, b, 0.9f)
+            }
         }
         val mIter = mobs.listIterator()
         while (mIter.hasNext()) {
@@ -467,6 +687,7 @@ fun GameplayHudScreen(
                 val dmg = ((1f - dist / 4.2f) * 16f).toInt().coerceAtLeast(3)
                 if (m.health - dmg <= 0) {
                     mIter.remove()
+                    spawnMobLoot(m.kind, m.x, m.y, m.z)
                     onMobKilled(m.kind)
                 } else {
                     val inv = 1f / dist.coerceAtLeast(0.2f)
@@ -529,6 +750,7 @@ fun GameplayHudScreen(
                 val remaining = target.health - dmg
                 if (remaining <= 0) {
                     mobs.removeAt(idx)
+                    spawnMobLoot(target.kind, target.x, target.y, target.z)
                     onMobKilled(target.kind)
                 } else {
                     mobs[idx] = target.copy(
@@ -550,7 +772,7 @@ fun GameplayHudScreen(
                     if (voxelWorld.setBlock(hit.blockX, hit.blockY, hit.blockZ, BlockType.AIR)) {
                         spawnParticles(hit.blockX, hit.blockY, hit.blockZ, targetBlock, 8)
                         soundManager.playBreakBlock()
-                        onMineBlockSuccess(targetBlock)
+                        spawnLootForBlock(hit.blockX, hit.blockY, hit.blockZ, targetBlock, 0f)
                     }
                 }
             }
@@ -661,7 +883,8 @@ fun GameplayHudScreen(
                 swingProgress = swingProgress,
                 walkBob = walkBob,
                 cloudTime = cloudTime + _tick * 0f,
-                redstoneCircuit = redstoneCircuit
+                redstoneCircuit = redstoneCircuit,
+                droppedItems = droppedItems
             )
         }
 
@@ -1018,6 +1241,7 @@ fun GameplayHudScreen(
                                         )
                                     }
                                 }
+                                HotbarSlot.Empty -> Unit
                                 HotbarSlot.InventoryMore -> Icon(
                                     imageVector = Icons.Filled.MoreHoriz,
                                     contentDescription = stringResource(R.string.cd_inventory),

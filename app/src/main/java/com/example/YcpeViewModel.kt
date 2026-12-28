@@ -14,6 +14,7 @@ import com.example.data.HotbarSlot
 import com.example.data.SavedWorld
 import com.example.data.ToolType
 import com.example.data.WorldRepository
+import com.example.engine.LootDropTable
 import com.example.engine.MobKind
 import com.example.engine.PlayerKinematics
 import com.example.engine.SoundManager
@@ -330,23 +331,38 @@ class YcpeViewModel(
                     val s = list[idx]
                     if (ing.block != null && s is HotbarSlot.Block && s.blockType == ing.block && s.count > 0) {
                         val take = minOf(remaining, s.count)
-                        list[idx] = s.copy(count = s.count - take)
+                        val left = s.count - take
+                        list[idx] = if (left > 0) s.copy(count = left) else HotbarSlot.Empty
                         remaining -= take
                     } else if (ing.food != null && s is HotbarSlot.Food && s.foodType == ing.food && s.count > 0) {
                         val take = minOf(remaining, s.count)
-                        list[idx] = s.copy(count = s.count - take)
+                        val left = s.count - take
+                        list[idx] = if (left > 0) s.copy(count = left) else HotbarSlot.Empty
                         remaining -= take
                     }
                 }
             }
         }
 
-        // Grant output
+        // Grant output safely without silently overwriting unrelated items
         val targetSlot = _selectedSlot.value.coerceIn(0, 7)
-        when {
-            recipe.outputBlock != null -> addBlockToHotbar(list, recipe.outputBlock, recipe.outputCount, targetSlot)
-            recipe.outputFood != null -> addFoodToHotbar(list, recipe.outputFood, recipe.outputCount)
-            recipe.outputTool != null -> list[targetSlot] = HotbarSlot.Tool(recipe.outputTool)
+        val granted = when {
+            recipe.outputBlock != null -> addBlockToHotbarSafe(list, recipe.outputBlock, recipe.outputCount) >= recipe.outputCount
+            recipe.outputFood != null -> addFoodToHotbarSafe(list, recipe.outputFood, recipe.outputCount) >= recipe.outputCount
+            recipe.outputTool != null -> {
+                val emptyIdx = (0..7).firstOrNull { list[it] is HotbarSlot.Empty }
+                if (emptyIdx != null) {
+                    list[emptyIdx] = HotbarSlot.Tool(recipe.outputTool)
+                } else {
+                    list[targetSlot] = HotbarSlot.Tool(recipe.outputTool)
+                }
+                true
+            }
+            else -> false
+        }
+        if (!granted) {
+            showTransientStatus("Inventory full!")
+            return
         }
         _hotbar.value = list
         soundManager.playCraft()
@@ -354,53 +370,75 @@ class YcpeViewModel(
         showTransientStatus("Crafted ${recipe.title}!")
     }
 
-    fun collectMinedBlock(block: BlockType) {
-        val w = _activeWorld.value ?: return
-        if (w.gameMode != GameMode.SURVIVAL) return
-
-        val dropBlock = when (block) {
-            BlockType.STONE -> BlockType.COBBLESTONE
-            BlockType.REDSTONE_ORE -> BlockType.REDSTONE_WIRE
-            BlockType.LEVER_ON -> BlockType.LEVER
-            else -> block
+    /**
+     * Adds a picked-up dropped block to the hotbar in Survival (never overwriting unrelated items).
+     * Returns how many items were actually collected (in Creative, returns full count visually).
+     */
+    fun collectDroppedBlock(block: BlockType, count: Int, sourceBlock: BlockType? = null): Int {
+        val w = _activeWorld.value ?: return 0
+        if (w.gameMode != GameMode.SURVIVAL) {
+            val xp = LootDropTable.xpForBlock(sourceBlock)
+            if (xp > 0) awardXp(xp)
+            return count
         }
-        val dropAmount = if (block == BlockType.REDSTONE_ORE) 2 else 1
-        val xpGain = when (block) {
-            BlockType.DIAMOND_ORE, BlockType.EMERALD_ORE -> 10
-            BlockType.REDSTONE_ORE -> 6
-            BlockType.GOLD_BLOCK, BlockType.IRON_ORE, BlockType.COAL_ORE -> 4
-            else -> 1
-        }
-        awardXp(xpGain)
 
         val list = _hotbar.value.toMutableList()
-        if (block == BlockType.LEAVES && (0..9).random() < 3) {
-            addFoodToHotbar(list, FoodType.APPLE, 1)
+        val added = addBlockToHotbarSafe(list, block, count)
+        if (added > 0) {
             _hotbar.value = list
-            showTransientStatus("+1 Red Apple · +$xpGain XP")
-            return
+            val xp = LootDropTable.xpForBlock(sourceBlock)
+            if (xp > 0) awardXp(xp)
+            val xpSuffix = if (xp > 1) " · +$xp XP" else ""
+            showTransientStatus("+$added ${block.displayName}$xpSuffix")
+        } else if (_statusMessage.value != "Inventory full!") {
+            showTransientStatus("Inventory full!")
         }
-        addBlockToHotbar(list, dropBlock, dropAmount, 0)
-        _hotbar.value = list
+        return added
     }
 
-    private fun addBlockToHotbar(list: MutableList<HotbarSlot>, block: BlockType, amount: Int, fallbackSlot: Int) {
-        val existingIdx = (0..7).firstOrNull { idx ->
-            val s = list[idx]
-            s is HotbarSlot.Block && s.blockType == block
+    /**
+     * Adds a picked-up dropped food item to the hotbar in Survival (never overwriting unrelated items).
+     * Returns how many items were actually collected.
+     */
+    fun collectDroppedFood(food: FoodType, count: Int): Int {
+        val w = _activeWorld.value ?: return 0
+        if (w.gameMode != GameMode.SURVIVAL) return count
+
+        val list = _hotbar.value.toMutableList()
+        val added = addFoodToHotbarSafe(list, food, count)
+        if (added > 0) {
+            _hotbar.value = list
+            showTransientStatus("+$added ${food.displayName}")
+        } else if (_statusMessage.value != "Inventory full!") {
+            showTransientStatus("Inventory full!")
         }
-        if (existingIdx != null) {
-            val existing = list[existingIdx] as HotbarSlot.Block
-            list[existingIdx] = existing.copy(count = (existing.count + amount).coerceAtMost(99))
-        } else {
-            val emptyOrReplaceIdx = (0..7).firstOrNull { idx ->
-                val s = list[idx]
-                s is HotbarSlot.Block && s.count <= 0
-            } ?: if (list[fallbackSlot] is HotbarSlot.Block) fallbackSlot else listOf(0, 1, 2, 3, 7).firstOrNull { list[it] is HotbarSlot.Block }
-            if (emptyOrReplaceIdx != null) {
-                list[emptyOrReplaceIdx] = HotbarSlot.Block(block, amount)
+        return added
+    }
+
+    private fun addBlockToHotbarSafe(list: MutableList<HotbarSlot>, block: BlockType, amount: Int): Int {
+        var remaining = amount
+        // 1. Top up existing matching stacks below 99
+        for (idx in 0..7) {
+            if (remaining <= 0) break
+            val s = list[idx]
+            if (s is HotbarSlot.Block && s.blockType == block && s.count in 1 until 99) {
+                val space = 99 - s.count
+                val put = minOf(remaining, space)
+                list[idx] = s.copy(count = s.count + put)
+                remaining -= put
             }
         }
+        // 2. Fill empty or depleted slots
+        for (idx in 0..7) {
+            if (remaining <= 0) break
+            val s = list[idx]
+            if (s is HotbarSlot.Empty || (s is HotbarSlot.Block && s.count <= 0)) {
+                val put = minOf(remaining, 99)
+                list[idx] = HotbarSlot.Block(block, put)
+                remaining -= put
+            }
+        }
+        return amount - remaining
     }
 
     fun consumePlacedBlock() {
@@ -410,7 +448,8 @@ class YcpeViewModel(
         val list = _hotbar.value.toMutableList()
         val slot = list[idx]
         if (slot is HotbarSlot.Block) {
-            list[idx] = slot.copy(count = (slot.count - 1).coerceAtLeast(0))
+            val remaining = (slot.count - 1).coerceAtLeast(0)
+            list[idx] = if (remaining > 0) slot.copy(count = remaining) else HotbarSlot.Empty
             _hotbar.value = list
         }
     }
@@ -432,7 +471,8 @@ class YcpeViewModel(
         val nextHealth = (w.health + slot.foodType.healthRestore).coerceAtMost(20)
         _activeWorld.value = w.copy(hunger = nextHunger, health = nextHealth)
         if (w.gameMode == GameMode.SURVIVAL) {
-            list[idx] = slot.copy(count = (slot.count - 1).coerceAtLeast(0))
+            val remaining = (slot.count - 1).coerceAtLeast(0)
+            list[idx] = if (remaining > 0) slot.copy(count = remaining) else HotbarSlot.Empty
             _hotbar.value = list
         }
         showTransientStatus("Ate ${slot.foodType.displayName}")
@@ -452,35 +492,33 @@ class YcpeViewModel(
     }
 
     fun onMobKilled(kind: MobKind) {
-        val w = _activeWorld.value ?: return
         val xp = if (kind.isHostile) 12 else 5
         awardXp(xp)
-
-        if (w.gameMode == GameMode.SURVIVAL && !kind.isHostile) {
-            val list = _hotbar.value.toMutableList()
-            addFoodToHotbar(list, FoodType.COOKED_BEEF, 1)
-            _hotbar.value = list
-            showTransientStatus("+1 Steak · +$xp XP")
-        } else {
-            showTransientStatus("Defeated ${kind.displayName} · +$xp XP")
-        }
+        showTransientStatus("Defeated ${kind.displayName} · +$xp XP")
     }
 
-    private fun addFoodToHotbar(list: MutableList<HotbarSlot>, food: FoodType, amount: Int) {
-        val existingIdx = (0..7).firstOrNull { idx ->
+    private fun addFoodToHotbarSafe(list: MutableList<HotbarSlot>, food: FoodType, amount: Int): Int {
+        var remaining = amount
+        for (idx in 0..7) {
+            if (remaining <= 0) break
             val s = list[idx]
-            s is HotbarSlot.Food && s.foodType == food
+            if (s is HotbarSlot.Food && s.foodType == food && s.count in 1 until 64) {
+                val space = 64 - s.count
+                val put = minOf(remaining, space)
+                list[idx] = s.copy(count = s.count + put)
+                remaining -= put
+            }
         }
-        if (existingIdx != null) {
-            val existing = list[existingIdx] as HotbarSlot.Food
-            list[existingIdx] = existing.copy(count = (existing.count + amount).coerceAtMost(64))
-        } else {
-            val emptyFoodIdx = (0..7).firstOrNull { idx ->
-                val s = list[idx]
-                s is HotbarSlot.Food && s.count <= 0
-            } ?: 6
-            list[emptyFoodIdx] = HotbarSlot.Food(food, amount)
+        for (idx in 0..7) {
+            if (remaining <= 0) break
+            val s = list[idx]
+            if (s is HotbarSlot.Empty || (s is HotbarSlot.Food && s.count <= 0)) {
+                val put = minOf(remaining, 64)
+                list[idx] = HotbarSlot.Food(food, put)
+                remaining -= put
+            }
         }
+        return amount - remaining
     }
 
     private fun awardXp(points: Int) {
@@ -542,6 +580,10 @@ class YcpeViewModel(
         val w = _activeWorld.value ?: return
         val nextMode = if (w.gameMode == GameMode.SURVIVAL) GameMode.CREATIVE else GameMode.SURVIVAL
         _activeWorld.value = w.copy(gameMode = nextMode)
+        if (nextMode == GameMode.SURVIVAL) {
+            _hotbar.value = emptySurvivalHotbar()
+            showTransientStatus("Switched to Survival · Inventory cleared")
+        }
     }
 
     fun applyDamage(amount: Int, reason: String = "Fell from a high place.") {
@@ -609,7 +651,8 @@ class YcpeViewModel(
             }
             cmd.contains("gamemode survival") -> {
                 _activeWorld.value = w.copy(gameMode = GameMode.SURVIVAL)
-                "Mode: Survival"
+                _hotbar.value = emptySurvivalHotbar()
+                "Mode: Survival · Inventory cleared"
             }
             cmd.startsWith("/heal") -> {
                 _activeWorld.value = w.copy(health = 20, hunger = 20)
@@ -749,6 +792,8 @@ class YcpeViewModel(
             HotbarSlot.Block(BlockType.TORCH_BLOCK, 16),
             HotbarSlot.InventoryMore
         )
+
+        private fun emptySurvivalHotbar(): List<HotbarSlot> = List(8) { HotbarSlot.Empty } + HotbarSlot.InventoryMore
 
         fun factory(repository: WorldRepository, soundManager: SoundManager): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {

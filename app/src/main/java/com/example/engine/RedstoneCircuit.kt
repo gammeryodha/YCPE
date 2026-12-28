@@ -4,11 +4,18 @@ import androidx.compose.ui.graphics.Color
 import com.example.data.BlockType
 import kotlin.math.sin
 
+data class ExtractedBlock(
+    val block: BlockType,
+    val x: Int,
+    val y: Int,
+    val z: Int
+)
+
 data class RedstoneStepEvents(
     val pistonMoved: Boolean = false,
     val enginePulsed: Boolean = false,
     val tntIgnitions: List<Triple<Int, Int, Int>> = emptyList(),
-    val extractedBlocks: List<BlockType> = emptyList(),
+    val extractedBlocks: List<ExtractedBlock> = emptyList(),
     val particles: List<BlockParticle> = emptyList()
 )
 
@@ -228,7 +235,7 @@ class RedstoneCircuit {
         var pistonMoved = false
         var enginePulsed = false
         val tntList = mutableListOf<Triple<Int, Int, Int>>()
-        val extracted = mutableListOf<BlockType>()
+        val extracted = mutableListOf<ExtractedBlock>()
         val particles = mutableListOf<BlockParticle>()
 
         for (x in WORLD_MIN_X..WORLD_MAX_X) {
@@ -299,7 +306,7 @@ class RedstoneCircuit {
                                         engineCyclesDone[i] % 3 == 0
                                     ) {
                                         if (world.setBlock(x, y + 1, z, BlockType.AIR)) {
-                                            extracted.add(topBlock)
+                                            extracted.add(ExtractedBlock(topBlock, x, y + 1, z))
                                             particles.add(
                                                 BlockParticle(
                                                     x + 0.5f, y + 1.4f, z + 0.5f,

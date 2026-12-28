@@ -67,13 +67,20 @@ data class MobRaycastHit(
     val distance: Float
 )
 
+data class KilledMobEvent(
+    val kind: MobKind,
+    val x: Float,
+    val y: Float,
+    val z: Float
+)
+
 data class MobStepEvents(
     val playerDamage: Int = 0,
     val knockbackX: Float = 0f,
     val knockbackZ: Float = 0f,
     val creeperHissed: Boolean = false,
     val mobHitByArrow: Boolean = false,
-    val killedMobs: List<MobKind> = emptyList(),
+    val killedMobs: List<KilledMobEvent> = emptyList(),
     val explosions: List<Triple<Int, Int, Int>> = emptyList(),
     val particles: List<BlockParticle> = emptyList()
 )
@@ -242,7 +249,7 @@ object MobEngine {
         var kbZ = 0f
         var creeperHissed = false
         var mobHitByArrow = false
-        val killedMobs = mutableListOf<MobKind>()
+        val killedMobs = mutableListOf<KilledMobEvent>()
         val explosions = mutableListOf<Triple<Int, Int, Int>>()
         val spawnedParticles = mutableListOf<BlockParticle>()
 
@@ -497,7 +504,7 @@ object MobEngine {
                     }
                     val dmg = 6
                     if (target.health - dmg <= 0) {
-                        killedMobs.add(target.kind)
+                        killedMobs.add(KilledMobEvent(target.kind, target.x, target.y, target.z))
                         mobs.removeAt(hitMobIndex)
                     } else {
                         mobs[hitMobIndex] = target.copy(

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.Matrix
+import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,19 +11,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.BlockType
 import com.example.data.FoodType
 import com.example.data.ToolType
 import com.example.data.WorldTemplate
+import com.example.engine.MinecraftTextures
 import com.example.ui.theme.HeartDark
 import com.example.ui.theme.HeartHighlight
 import com.example.ui.theme.HeartRed
@@ -31,8 +37,16 @@ import com.example.ui.theme.HungerOrange
 import com.example.ui.theme.SkyTop
 import com.example.ui.theme.YcpeBorder
 
+private val iconMatrix = Matrix()
+private val iconPaint = Paint().apply {
+    isFilterBitmap = false
+    isAntiAlias = false
+}
+private val ICON_TEX_F = MinecraftTextures.TEX_SIZE.toFloat()
+private val ICON_SRC = floatArrayOf(0f, 0f, ICON_TEX_F, 0f, ICON_TEX_F, ICON_TEX_F, 0f, ICON_TEX_F)
+
 /**
- * Crisp isometric voxel cube icon for hotbar slots, inventory palette, crafting, and block previews.
+ * Crisp isometric voxel cube icon rendered with 32x32 HD PBR textures for hotbar, inventory, and crafting.
  */
 @Composable
 fun VoxelBlockIcon(
@@ -40,6 +54,23 @@ fun VoxelBlockIcon(
     modifier: Modifier = Modifier,
     iconSize: Dp = 28.dp
 ) {
+    val pbrTop = remember(block) {
+        if (block != BlockType.RED_FLOWER && block != BlockType.TALL_GRASS && block != BlockType.AIR) {
+            MinecraftTextures.getPbr(block, 0, 0, isDay = true, isPowered = block == BlockType.REDSTONE_LAMP, engineStage = if (block == BlockType.REDSTONE_ENGINE) 1 else 0, variant = 0)
+        } else null
+    }
+    val pbrLeft = remember(block) {
+        if (block != BlockType.RED_FLOWER && block != BlockType.TALL_GRASS && block != BlockType.AIR) {
+            MinecraftTextures.getPbr(block, 3, 1, isDay = true, isPowered = block == BlockType.REDSTONE_LAMP, engineStage = if (block == BlockType.REDSTONE_ENGINE) 1 else 0, variant = 0)
+        } else null
+    }
+    val pbrRight = remember(block) {
+        if (block != BlockType.RED_FLOWER && block != BlockType.TALL_GRASS && block != BlockType.AIR) {
+            MinecraftTextures.getPbr(block, 4, 1, isDay = true, isPowered = block == BlockType.REDSTONE_LAMP, engineStage = if (block == BlockType.REDSTONE_ENGINE) 1 else 0, variant = 0)
+        } else null
+    }
+    val specInfo = remember(block) { MinecraftTextures.getSpecularity(block, block == BlockType.REDSTONE_LAMP) }
+
     Canvas(modifier = modifier.size(iconSize)) {
         val w = size.width
         val h = size.height
@@ -58,115 +89,80 @@ fun VoxelBlockIcon(
             return@Canvas
         }
 
+        val topPts = floatArrayOf(
+            w * 0.10f, h * 0.28f,
+            w * 0.50f, h * 0.08f,
+            w * 0.90f, h * 0.28f,
+            w * 0.50f, h * 0.48f
+        )
+        val leftPts = floatArrayOf(
+            w * 0.10f, h * 0.28f,
+            w * 0.50f, h * 0.48f,
+            w * 0.50f, h * 0.92f,
+            w * 0.10f, h * 0.72f
+        )
+        val rightPts = floatArrayOf(
+            w * 0.50f, h * 0.48f,
+            w * 0.90f, h * 0.28f,
+            w * 0.90f, h * 0.72f,
+            w * 0.50f, h * 0.92f
+        )
+
         val top = Path().apply {
-            moveTo(w * 0.5f, h * 0.08f)
-            lineTo(w * 0.90f, h * 0.28f)
-            lineTo(w * 0.5f, h * 0.48f)
-            lineTo(w * 0.10f, h * 0.28f)
-            close()
+            moveTo(topPts[0], topPts[1]); lineTo(topPts[2], topPts[3])
+            lineTo(topPts[4], topPts[5]); lineTo(topPts[6], topPts[7]); close()
         }
         val left = Path().apply {
-            moveTo(w * 0.10f, h * 0.28f)
-            lineTo(w * 0.5f, h * 0.48f)
-            lineTo(w * 0.5f, h * 0.92f)
-            lineTo(w * 0.10f, h * 0.72f)
-            close()
+            moveTo(leftPts[0], leftPts[1]); lineTo(leftPts[2], leftPts[3])
+            lineTo(leftPts[4], leftPts[5]); lineTo(leftPts[6], leftPts[7]); close()
         }
         val right = Path().apply {
-            moveTo(w * 0.5f, h * 0.48f)
-            lineTo(w * 0.90f, h * 0.28f)
-            lineTo(w * 0.90f, h * 0.72f)
-            lineTo(w * 0.5f, h * 0.92f)
-            close()
-        }
-        val darkRight = Color(
-            red = (block.sideColor.red * 0.74f).coerceIn(0f, 1f),
-            green = (block.sideColor.green * 0.74f).coerceIn(0f, 1f),
-            blue = (block.sideColor.blue * 0.74f).coerceIn(0f, 1f),
-            alpha = block.sideColor.alpha
-        )
-        drawPath(top, color = block.topColor)
-        drawPath(left, color = block.sideColor)
-        drawPath(right, color = darkRight)
-
-        when (block) {
-            BlockType.GRASS -> {
-                val lipL = Path().apply {
-                    moveTo(w * 0.10f, h * 0.28f)
-                    lineTo(w * 0.5f, h * 0.48f)
-                    lineTo(w * 0.5f, h * 0.58f)
-                    lineTo(w * 0.10f, h * 0.38f)
-                    close()
-                }
-                val lipR = Path().apply {
-                    moveTo(w * 0.5f, h * 0.48f)
-                    lineTo(w * 0.90f, h * 0.28f)
-                    lineTo(w * 0.90f, h * 0.38f)
-                    lineTo(w * 0.5f, h * 0.58f)
-                    close()
-                }
-                drawPath(lipL, color = block.sideAccent)
-                drawPath(lipR, color = Color(0xFF478F2B))
-            }
-            BlockType.EMERALD_ORE, BlockType.DIAMOND_ORE, BlockType.IRON_ORE, BlockType.COAL_ORE -> {
-                drawRect(color = block.sideAccent, topLeft = Offset(w * 0.22f, h * 0.52f), size = Size(w * 0.14f, h * 0.14f))
-                drawRect(color = block.sideAccent, topLeft = Offset(w * 0.62f, h * 0.58f), size = Size(w * 0.14f, h * 0.14f))
-            }
-            BlockType.TNT -> {
-                drawRect(color = Color(0xFFF0EDE6), topLeft = Offset(w * 0.10f, h * 0.44f), size = Size(w * 0.80f, h * 0.22f))
-            }
-            BlockType.TORCH_BLOCK, BlockType.GLOWSTONE, BlockType.LAVA -> {
-                drawRect(color = Color(0xFFFFF9C4), topLeft = Offset(w * 0.36f, h * 0.18f), size = Size(w * 0.28f, h * 0.22f))
-            }
-            BlockType.CHEST -> {
-                drawRect(color = Color(0xFFDADEE2), topLeft = Offset(w * 0.24f, h * 0.46f), size = Size(w * 0.12f, h * 0.16f))
-            }
-            BlockType.FURNACE -> {
-                drawRect(color = Color(0xFF232528), topLeft = Offset(w * 0.18f, h * 0.46f), size = Size(w * 0.22f, h * 0.16f))
-                drawRect(color = Color(0xFFFF7043), topLeft = Offset(w * 0.18f, h * 0.64f), size = Size(w * 0.22f, h * 0.14f))
-            }
-            BlockType.BOOKSHELF -> {
-                drawRect(color = Color(0xFFC63E38), topLeft = Offset(w * 0.16f, h * 0.44f), size = Size(w * 0.10f, h * 0.18f))
-                drawRect(color = Color(0xFF3E82C6), topLeft = Offset(w * 0.28f, h * 0.48f), size = Size(w * 0.10f, h * 0.18f))
-                drawRect(color = Color(0xFFD4AC3D), topLeft = Offset(w * 0.58f, h * 0.44f), size = Size(w * 0.10f, h * 0.18f))
-            }
-            BlockType.BED -> {
-                drawRect(color = Color(0xFFF4F4F4), topLeft = Offset(w * 0.38f, h * 0.16f), size = Size(w * 0.24f, h * 0.14f))
-            }
-            BlockType.REDSTONE_ORE -> {
-                drawRect(color = Color(0xFFE52222), topLeft = Offset(w * 0.22f, h * 0.52f), size = Size(w * 0.14f, h * 0.14f))
-                drawRect(color = Color(0xFFFF5252), topLeft = Offset(w * 0.62f, h * 0.58f), size = Size(w * 0.14f, h * 0.14f))
-            }
-            BlockType.REDSTONE_WIRE -> {
-                drawRect(color = Color(0xFFFF2424), topLeft = Offset(w * 0.24f, h * 0.24f), size = Size(w * 0.52f, h * 0.12f))
-                drawRect(color = Color(0xFFFF6E6E), topLeft = Offset(w * 0.44f, h * 0.14f), size = Size(w * 0.12f, h * 0.32f))
-            }
-            BlockType.REDSTONE_TORCH, BlockType.LEVER, BlockType.LEVER_ON -> {
-                drawRect(color = Color(0xFF6B4B2B), topLeft = Offset(w * 0.43f, h * 0.32f), size = Size(w * 0.14f, h * 0.42f))
-                drawRect(color = Color(0xFFFF3030), topLeft = Offset(w * 0.38f, h * 0.14f), size = Size(w * 0.24f, h * 0.20f))
-            }
-            BlockType.REDSTONE_BLOCK -> {
-                drawRect(color = Color(0xFFFF6B6B), topLeft = Offset(w * 0.24f, h * 0.20f), size = Size(w * 0.20f, h * 0.12f))
-            }
-            BlockType.REDSTONE_LAMP -> {
-                drawRect(color = Color(0xFFFFE57F), topLeft = Offset(w * 0.24f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
-                drawRect(color = Color(0xFFFFD54F), topLeft = Offset(w * 0.56f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
-            }
-            BlockType.PISTON -> {
-                drawRect(color = Color(0xFFB58A52), topLeft = Offset(w * 0.18f, h * 0.20f), size = Size(w * 0.64f, h * 0.14f))
-                drawRect(color = Color(0xFF454A50), topLeft = Offset(w * 0.20f, h * 0.50f), size = Size(w * 0.22f, h * 0.20f))
-            }
-            BlockType.REDSTONE_ENGINE -> {
-                drawRect(color = Color(0xFFD9A434), topLeft = Offset(w * 0.20f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
-                drawRect(color = Color(0xFFFF3333), topLeft = Offset(w * 0.58f, h * 0.48f), size = Size(w * 0.22f, h * 0.24f))
-                drawRect(color = Color(0xFF4FC3F7), topLeft = Offset(w * 0.40f, h * 0.20f), size = Size(w * 0.20f, h * 0.14f))
-            }
-            else -> Unit
+            moveTo(rightPts[0], rightPts[1]); lineTo(rightPts[2], rightPts[3])
+            lineTo(rightPts[4], rightPts[5]); lineTo(rightPts[6], rightPts[7]); close()
         }
 
-        drawPath(top, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
-        drawPath(left, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
-        drawPath(right, color = Color.Black.copy(alpha = 0.25f), style = Stroke(1.2f))
+        val nc = drawContext.canvas.nativeCanvas
+        iconPaint.alpha = if (block == BlockType.WATER) 215 else 255
+
+        if (pbrTop != null && iconMatrix.setPolyToPoly(ICON_SRC, 0, topPts, 0, 4)) {
+            nc.drawBitmap(pbrTop, iconMatrix, iconPaint)
+            if (specInfo.isGlossyOrMetallic) {
+                drawPath(
+                    top,
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color.Transparent, specInfo.specularColor.copy(alpha = 0.28f), Color.Transparent),
+                        start = Offset(topPts[0], topPts[1]),
+                        end = Offset(topPts[4], topPts[5])
+                    )
+                )
+            }
+        } else {
+            drawPath(top, color = block.topColor)
+        }
+
+        if (pbrLeft != null && iconMatrix.setPolyToPoly(ICON_SRC, 0, leftPts, 0, 4)) {
+            nc.drawBitmap(pbrLeft, iconMatrix, iconPaint)
+            drawPath(left, color = Color.Black.copy(alpha = 0.12f))
+        } else {
+            drawPath(left, color = block.sideColor)
+        }
+
+        if (pbrRight != null && iconMatrix.setPolyToPoly(ICON_SRC, 0, rightPts, 0, 4)) {
+            nc.drawBitmap(pbrRight, iconMatrix, iconPaint)
+            drawPath(right, color = Color.Black.copy(alpha = 0.28f))
+        } else {
+            val darkRight = Color(
+                red = (block.sideColor.red * 0.74f).coerceIn(0f, 1f),
+                green = (block.sideColor.green * 0.74f).coerceIn(0f, 1f),
+                blue = (block.sideColor.blue * 0.74f).coerceIn(0f, 1f),
+                alpha = block.sideColor.alpha
+            )
+            drawPath(right, color = darkRight)
+        }
+
+        drawPath(top, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.1f))
+        drawPath(left, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.1f))
+        drawPath(right, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.1f))
     }
 }
 

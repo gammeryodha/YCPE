@@ -1,0 +1,11 @@
+YCPE (Pocket Edition) is a completely offline 3D voxel block sandbox game created by Yodha.
+
+Features:
+- Survival and Creative modes with automatic inventory clearing when shifting to Survival
+- Custom-seeded worlds saved locally on your device using Room database
+- Crisp 16x16 pixel-art voxel blocks, starter cottages, mineshafts, and village structures
+- Crafting Table recipes, Pickaxe, Diamond Sword, Bow & Arrows, Food, and Golden Apples
+- Passive and hostile mobs including Pigs, Cows, Sheep, Chickens, Zombies, Creepers, Skeletons, and Spiders
+- Working Redstone circuits: Redstone Dust, Torches, Levers, Redstone Lamps, Pistons, TNT, and 4-stage Redstone Engines
+- Day/night cycle, rain weather, water swimming, underwater oxygen, underground lava, and live mini-map radar
+- Quick commands console (/summon, /give, /weather, /time, /gamemode, /heal, /spawn)

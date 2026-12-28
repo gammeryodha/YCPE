@@ -87,6 +87,11 @@ class SoundManager {
         playTone(startHz = 110f, endHz = 165f, durationMs = 55, volume = 0.12f, noisy = true)
     }
 
+    fun playPickup() {
+        if (!enabled) return
+        playTone(startHz = 520f, endHz = 1180f, durationMs = 55, volume = 0.19f)
+    }
+
     private fun playTone(
         startHz: Float,
         endHz: Float,

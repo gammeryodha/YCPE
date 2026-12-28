@@ -26,7 +26,9 @@ import com.example.ui.theme.SunYellow
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class BlockParticle(
     val x: Float,
@@ -57,20 +59,34 @@ private class ProjectedFace(
     val fogColor: Color = Color.Transparent,
     val warmGlow: Float = 0f,
     val isPowered: Boolean = false,
-    val engineStage: Int = 0
+    val engineStage: Int = 0,
+    val cardinalFace: Int = 0,
+    val variant: Int = 0,
+    val specAlpha: Float = 0f,
+    val fresnelAlpha: Float = 0f,
+    val specColor: Color = Color.White,
+    val isInstancedProp: Boolean = false,
+    val waterTopY: Float = Float.NaN
 )
 
 /**
  * Real-time 3D perspective voxel & articulated mob renderer on Compose Canvas.
  * Features Minecraft-style neighbor Ambient Occlusion, Torch/Glowstone point lighting,
- * 3D depth-sorted mobs, flying arrows, crisp 16x16 pixel-art textures, and held-item viewmodel.
+ * PBR normal/metallic/roughness textures with real-time view-dependent specular & Fresnel highlights,
+ * deterministic 3D procedural instancing, and held-item viewmodel.
  */
 object VoxelRenderer {
 
-    private val facePool = ArrayList<ProjectedFace>(3072)
-    private val SRC_TOP = floatArrayOf(0f, 0f, 16f, 0f, 16f, 16f, 0f, 16f)
-    private val SRC_SIDE = floatArrayOf(0f, 16f, 16f, 16f, 16f, 0f, 0f, 0f)
+    private val facePool = ArrayList<ProjectedFace>(4096)
+    private val TEX_F = MinecraftTextures.TEX_SIZE.toFloat()
+    private val SRC_TOP = floatArrayOf(0f, 0f, TEX_F, 0f, TEX_F, TEX_F, 0f, TEX_F)
+    private val SRC_SIDE = floatArrayOf(0f, TEX_F, TEX_F, TEX_F, TEX_F, 0f, 0f, 0f)
     private val dstQuad = FloatArray(8)
+    private val instSx = FloatArray(4)
+    private val instSy = FloatArray(4)
+    private val instQx = FloatArray(4)
+    private val instQy = FloatArray(4)
+    private val instQz = FloatArray(4)
     private val texMatrix = Matrix()
     private val pixelPaint = Paint().apply {
         isFilterBitmap = false
@@ -117,11 +133,14 @@ object VoxelRenderer {
         swingProgress: Float,
         walkBob: Float,
         cloudTime: Float,
-        redstoneCircuit: RedstoneCircuit? = null
+        redstoneCircuit: RedstoneCircuit? = null,
+        droppedItems: List<DroppedItem> = emptyList()
     ) = with(drawScope) {
         val w = size.width
         val h = size.height
         if (w <= 1f || h <= 1f) return@with
+
+        EmissiveBloomRenderer.beginFrame()
 
         // 1. Sky gradient + Sun/Moon + Clouds
         drawSky(w, h, yaw, pitch, isDay, isRaining, cloudTime)
@@ -177,7 +196,152 @@ object VoxelRenderer {
             }
         }
 
-        // 2. Project visible world blocks with Neighbor AO + Point Lighting
+        // Sun / moon unit direction for real-time PBR specular & Fresnel shading
+        val sunLx: Float
+        val sunLy: Float
+        val sunLz: Float
+        if (isDay) {
+            val inv = 1f / sqrt(0.46f * 0.46f + 0.80f * 0.80f + 0.38f * 0.38f)
+            sunLx = 0.46f * inv; sunLy = 0.80f * inv; sunLz = 0.38f * inv
+        } else {
+            val inv = 1f / sqrt(0.32f * 0.32f + 0.82f * 0.82f + 0.46f * 0.46f)
+            sunLx = -0.32f * inv; sunLy = 0.82f * inv; sunLz = -0.46f * inv
+        }
+
+        // Reusable zero-allocation emitter for procedural instancing quads
+        var pendingTargetForInstance = false
+        val instancedEmitter = ProceduralInstancer.QuadEmitter {
+            qx0, qy0, qz0, qx1, qy1, qz1, qx2, qy2, qz2, qx3, qy3, qz3, qCol, qEmis ->
+            var dSum = 0f
+            var anyInFront = false
+            instQx[0] = qx0; instQx[1] = qx1; instQx[2] = qx2; instQx[3] = qx3
+            instQy[0] = qy0; instQy[1] = qy1; instQy[2] = qy2; instQy[3] = qy3
+            instQz[0] = qz0; instQz[1] = qz1; instQz[2] = qz2; instQz[3] = qz3
+            for (v in 0..3) {
+                val wx = instQx[v] - camX
+                val wy = instQy[v] - camY
+                val wz = instQz[v] - camZ
+                val cz = wx * fx + wy * fy + wz * fz
+                if (cz >= 0.16f) anyInFront = true
+                val safeZ = if (cz < 0.16f) 0.16f else cz
+                val vx = wx * rx + wz * rz
+                val vy = wx * ux + wy * uy + wz * uz
+                val sc = focal / safeZ
+                instSx[v] = cx + vx * sc
+                instSy[v] = cy - vy * sc
+                dSum += cz
+            }
+            if (!anyInFront) return@QuadEmitter
+            val minSx = minOf(instSx[0], instSx[1], instSx[2], instSx[3])
+            val maxSx = maxOf(instSx[0], instSx[1], instSx[2], instSx[3])
+            val minSy = minOf(instSy[0], instSy[1], instSy[2], instSy[3])
+            val maxSy = maxOf(instSy[0], instSy[1], instSy[2], instSy[3])
+            if (maxSx < -20f || minSx > w + 20f || maxSy < -20f || minSy > h + 20f) return@QuadEmitter
+            val avgD = dSum * 0.25f
+            val fT = if (qEmis) 0f else ((avgD - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.70f)
+            val instColor = if (fT > 0.01f) lerp(qCol, fogColor, fT) else qCol
+            facePool.add(
+                ProjectedFace(
+                    x0 = instSx[0], y0 = instSy[0],
+                    x1 = instSx[1], y1 = instSy[1],
+                    x2 = instSx[2], y2 = instSy[2],
+                    x3 = instSx[3], y3 = instSy[3],
+                    depth = avgD - 0.02f,
+                    color = instColor,
+                    accent = instColor,
+                    block = null,
+                    faceKind = 1,
+                    isTargeted = pendingTargetForInstance,
+                    isInstancedProp = true
+                )
+            )
+            pendingTargetForInstance = false
+        }
+
+        val dayLightFloor = if (isDay) 0.56f else 0.28f
+        val horizonFogSpan = (maxDist + 16f).coerceAtLeast(20f)
+        val meshInstanceEmitter = ProceduralInstancer.MeshInstanceEmitter {
+            mesh, worldX, worldY, worldZ, sxScale, syScale, szScale, yawInst, tintFactor ->
+            val cosYInst = cos(yawInst)
+            val sinYInst = sin(yawInst)
+            val quads = mesh.quads
+            for (qi in quads.indices) {
+                val q = quads[qi]
+                val rnx = q.nx * cosYInst + q.nz * sinYInst
+                val rny = q.ny
+                val rnz = -q.nx * sinYInst + q.nz * cosYInst
+
+                // Local center for quick backface culling
+                val mcx = (q.x0 + q.x2) * 0.5f * sxScale
+                val mcy = (q.y0 + q.y2) * 0.5f * syScale
+                val mcz = (q.z0 + q.z2) * 0.5f * szScale
+                val wcx = worldX + (mcx * cosYInst + mcz * sinYInst) - camX
+                val wcy = worldY + mcy - camY
+                val wcz = worldZ + (-mcx * sinYInst + mcz * cosYInst) - camZ
+                if (wcx * rnx + wcy * rny + wcz * rnz >= 0f) continue
+
+                instQx[0] = q.x0 * sxScale; instQx[1] = q.x1 * sxScale; instQx[2] = q.x2 * sxScale; instQx[3] = q.x3 * sxScale
+                instQy[0] = q.y0 * syScale; instQy[1] = q.y1 * syScale; instQy[2] = q.y2 * syScale; instQy[3] = q.y3 * syScale
+                instQz[0] = q.z0 * szScale; instQz[1] = q.z1 * szScale; instQz[2] = q.z2 * szScale; instQz[3] = q.z3 * szScale
+
+                var dSum = 0f
+                var allBehind = true
+                for (v in 0..3) {
+                    val lx = instQx[v]
+                    val lz = instQz[v]
+                    val wx = worldX + (lx * cosYInst + lz * sinYInst) - camX
+                    val wy = worldY + instQy[v] - camY
+                    val wz = worldZ + (-lx * sinYInst + lz * cosYInst) - camZ
+                    val cz = wx * fx + wy * fy + wz * fz
+                    if (cz >= 0.2f) allBehind = false
+                    val safeZ = if (cz < 0.2f) 0.2f else cz
+                    val vx = wx * rx + wz * rz
+                    val vy = wx * ux + wy * uy + wz * uz
+                    val sc = focal / safeZ
+                    instSx[v] = cx + vx * sc
+                    instSy[v] = cy - vy * sc
+                    dSum += cz
+                }
+                if (allBehind) continue
+
+                val minSx = minOf(instSx[0], instSx[1], instSx[2], instSx[3])
+                val maxSx = maxOf(instSx[0], instSx[1], instSx[2], instSx[3])
+                val minSy = minOf(instSy[0], instSy[1], instSy[2], instSy[3])
+                val maxSy = maxOf(instSy[0], instSy[1], instSy[2], instSy[3])
+                if (maxSx < -40f || minSx > w + 40f || maxSy < -40f || minSy > h + 40f) continue
+
+                val avgD = dSum * 0.25f
+                val ndotl = (rnx * sunLx + rny * sunLy + rnz * sunLz).coerceIn(0f, 1f)
+                val shade = if (q.emissive) 1.0f else (dayLightFloor + ndotl * (if (isDay) 0.48f else 0.22f)) * tintFactor
+                val shadedCol = shadeColor(q.color, shade)
+                val fT = if (q.emissive) {
+                    ((avgD - maxDist) / horizonFogSpan).coerceIn(0f, 0.35f)
+                } else {
+                    ((avgD - maxDist * 0.65f) / (horizonFogSpan * 0.85f)).coerceIn(0f, 0.84f)
+                }
+                val finalCol = if (fT > 0.01f) lerp(shadedCol, fogColor, fT) else shadedCol
+
+                facePool.add(
+                    ProjectedFace(
+                        x0 = instSx[0], y0 = instSy[0],
+                        x1 = instSx[1], y1 = instSy[1],
+                        x2 = instSx[2], y2 = instSy[2],
+                        x3 = instSx[3], y3 = instSy[3],
+                        depth = avgD,
+                        color = finalCol,
+                        accent = finalCol,
+                        block = null,
+                        faceKind = 1,
+                        isTargeted = false,
+                        isInstancedProp = true
+                    )
+                )
+            }
+        }
+
+        // 2. Project visible world blocks with Neighbor AO + Point Lighting + PBR & Procedural Instancing
+        var closestWaterDist = Float.MAX_VALUE
+        var dominantWaterPlaneY = Float.NaN
         for (bx in minX..maxX) {
             val dxC = (bx + 0.5f) - camX
             for (bz in minZ..maxZ) {
@@ -199,37 +363,57 @@ object VoxelRenderer {
                     val dotCenter = dxC * fx + dyC * fy + dzC * fz
                     if (dotCenter < -1.5f) continue
 
-                    // Compact 3D miniature projection for Poppy & Tall Grass foliage
+                    val isBlockPowered = redstoneCircuit?.isPowered(bx, by, bz) == true
+                    val engStage = if (block == BlockType.REDSTONE_ENGINE) {
+                        redstoneCircuit?.getEngineStage(bx, by, bz) ?: 0
+                    } else 0
+
+                    // 3D Procedural Instancing for Poppy & Tall Grass foliage
                     if (block == BlockType.RED_FLOWER || block == BlockType.TALL_GRASS) {
-                        val wx = bx + 0.5f - camX
-                        val wy = by + 0.42f - camY
-                        val wz = bz + 0.5f - camZ
-                        val cz = wx * fx + wy * fy + wz * fz
-                        if (cz > 0.35f) {
-                            val vx = wx * rx + wz * rz
-                            val vy = wx * ux + wy * uy + wz * uz
-                            val sc = focal / cz
-                            val px = cx + vx * sc
-                            val py = cy - vy * sc
-                            val halfW = (0.36f * sc).coerceIn(4f, 64f)
-                            val halfH = (0.44f * sc).coerceIn(5f, 76f)
-                            val litColor = shadeColor(block.topColor, if (isDay) 1.0f else 0.5f)
-                            facePool.add(
-                                ProjectedFace(
-                                    x0 = px - halfW, y0 = py + halfH,
-                                    x1 = px + halfW, y1 = py + halfH,
-                                    x2 = px + halfW, y2 = py - halfH,
-                                    x3 = px - halfW, y3 = py - halfH,
-                                    depth = cz,
-                                    color = Color.Transparent,
-                                    accent = litColor,
-                                    block = block,
-                                    faceKind = 1,
-                                    isTargeted = isTargeted
-                                )
-                            )
-                        }
+                        pendingTargetForInstance = isTargeted
+                        ProceduralInstancer.emitBlockInstances(
+                            block = block,
+                            bx = bx, by = by, bz = bz,
+                            above = BlockType.AIR,
+                            below = BlockType.AIR,
+                            hasWaterNeighbor = false,
+                            horizDistSq = horizDistSq,
+                            isDay = isDay,
+                            isPowered = isBlockPowered,
+                            engineStage = engStage,
+                            time = cloudTime,
+                            emitter = instancedEmitter,
+                            meshEmitter = meshInstanceEmitter
+                        )
+                        pendingTargetForInstance = false
                         continue
+                    }
+
+                    // Emit deterministic procedural instanced details (grass tufts, reeds, mushrooms, pebbles, sparks, caustics, fireflies)
+                    if (horizDistSq < 110f) {
+                        val aboveBlock = world.getBlock(bx, by + 1, bz)
+                        val belowBlock = world.getBlock(bx, by - 1, bz)
+                        val nearWater = block == BlockType.GRASS && (
+                            world.getBlock(bx + 1, by, bz) == BlockType.WATER ||
+                            world.getBlock(bx - 1, by, bz) == BlockType.WATER ||
+                            world.getBlock(bx, by, bz + 1) == BlockType.WATER ||
+                            world.getBlock(bx, by, bz - 1) == BlockType.WATER
+                        )
+                        pendingTargetForInstance = false
+                        ProceduralInstancer.emitBlockInstances(
+                            block = block,
+                            bx = bx, by = by, bz = bz,
+                            above = aboveBlock,
+                            below = belowBlock,
+                            hasWaterNeighbor = nearWater,
+                            horizDistSq = horizDistSq,
+                            isDay = isDay,
+                            isPowered = isBlockPowered,
+                            engineStage = engStage,
+                            time = cloudTime,
+                            emitter = instancedEmitter,
+                            meshEmitter = meshInstanceEmitter
+                        )
                     }
 
                     // Dynamic point light boost from nearby torches/glowstone/lava
@@ -268,10 +452,6 @@ object VoxelRenderer {
                         val sx = FloatArray(4)
                         val sy = FloatArray(4)
 
-                        val isBlockPowered = redstoneCircuit?.isPowered(bx, by, bz) == true
-                        val engStage = if (block == BlockType.REDSTONE_ENGINE) {
-                            redstoneCircuit?.getEngineStage(bx, by, bz) ?: 0
-                        } else 0
                         val yMaxScale = when (block) {
                             BlockType.BED -> 0.56f
                             BlockType.REDSTONE_WIRE -> 0.08f
@@ -359,6 +539,41 @@ object VoxelRenderer {
                         }
                         val finalAccent = lerp(shadeColor(block.sideAccent, shadeFactor), fogColor, fogT)
 
+                        // Real-time view-dependent PBR Specular & Fresnel rim calculation
+                        var specAlpha = 0f
+                        var fresnelAlpha = 0f
+                        var specColor = Color.White
+                        if (avgDepth < 13f) {
+                            val specInfo = MinecraftTextures.getSpecularity(block, isBlockPowered)
+                            if (specInfo.isGlossyOrMetallic) {
+                                val distV = sqrt(toFaceX * toFaceX + toFaceY * toFaceY + toFaceZ * toFaceZ).coerceAtLeast(0.01f)
+                                val vux = -toFaceX / distV
+                                val vuy = -toFaceY / distV
+                                val vuz = -toFaceZ / distV
+                                val ndotv = (vux * n[0] + vuy * n[1] + vuz * n[2]).coerceIn(0f, 1f)
+                                val hx = sunLx + vux
+                                val hy = sunLy + vuy
+                                val hz = sunLz + vuz
+                                val hLen = sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(0.001f)
+                                val ndoth = ((hx * n[0] + hy * n[1] + hz * n[2]) / hLen).coerceIn(0f, 1f)
+                                val shininess = ((1f - specInfo.roughness) * (1f - specInfo.roughness) * 72f).coerceIn(4f, 64f)
+                                val dayMult = if (isDay) 1f else 0.42f
+                                specAlpha = (ndoth.pow(shininess) * (1f - specInfo.roughness * 0.55f) * 0.42f * dayMult).coerceIn(0f, 0.45f)
+                                fresnelAlpha = ((1f - ndotv).pow(3f) * (0.12f + specInfo.metallic * 0.24f + (1f - specInfo.roughness) * 0.16f) * dayMult).coerceIn(0f, 0.34f)
+                                specColor = specInfo.specularColor
+                            }
+                        }
+                        val blockVariant = ProceduralInstancer.hash3(bx, by, bz, f + 99) and 3
+
+                        var faceWaterTopY = Float.NaN
+                        if (block == BlockType.WATER && f == 0 && !isInWater && camY > by + 1.08f) {
+                            faceWaterTopY = by + 1.0f
+                            if (avgDepth < closestWaterDist) {
+                                closestWaterDist = avgDepth
+                                dominantWaterPlaneY = faceWaterTopY
+                            }
+                        }
+
                         facePool.add(
                             ProjectedFace(
                                 x0 = sx[0], y0 = sy[0],
@@ -376,13 +591,31 @@ object VoxelRenderer {
                                 fogColor = fogColor,
                                 warmGlow = if (torchBoost > 0.1f && !isDay) torchBoost * 0.28f else 0f,
                                 isPowered = isBlockPowered,
-                                engineStage = engStage
+                                engineStage = engStage,
+                                cardinalFace = f,
+                                variant = blockVariant,
+                                specAlpha = specAlpha,
+                                fresnelAlpha = fresnelAlpha,
+                                specColor = specColor,
+                                waterTopY = faceWaterTopY
                             )
                         )
                     }
                 }
             }
         }
+
+        // 2b. Outer-Horizon Procedural Instancing (trees, rolling terrain, boulders, watchtowers, sky islands)
+        ProceduralInstancer.emitHorizonInstances(
+            template = world.template,
+            seedHash = world.seedHash,
+            camX = camX,
+            camZ = camZ,
+            fx = fx,
+            fz = fz,
+            maxDist = maxDist,
+            meshEmitter = meshInstanceEmitter
+        )
 
         // 3. Project 3D Articulated Mobs into the same depth-sorted facePool!
         for (mob in mobs) {
@@ -406,6 +639,51 @@ object VoxelRenderer {
             )
         }
 
+        // 3a. Project 3D spinning, bobbing dropped loot items into the depth-sorted facePool
+        if (droppedItems.isNotEmpty()) {
+            for (di in droppedItems.indices) {
+                val item = droppedItems[di]
+                val idx = item.x - camX
+                val idy = item.y - camY
+                val idz = item.z - camZ
+                val distSq = idx * idx + idz * idz
+                if (distSq > maxDistSq) continue
+                if (idx * fx + idy * fy + idz * fz < -0.6f) continue
+                projectDroppedItem3D(
+                    item = item,
+                    world = world,
+                    isDay = isDay,
+                    fogColor = fogColor,
+                    maxDist = maxDist,
+                    camX = camX, camY = camY, camZ = camZ,
+                    fx = fx, fy = fy, fz = fz,
+                    rx = rx, rz = rz,
+                    ux = ux, uy = uy, uz = uz,
+                    focal = focal, cx = cx, cy = cy, w = w, h = h,
+                    sunLx = sunLx, sunLy = sunLy, sunLz = sunLz
+                )
+            }
+        }
+
+        // 3b. Render real-time Planar Reflection pass ONCE per frame across the dominant water plane
+        val hasPlanarReflection = !isInWater && dominantWaterPlaneY.isFinite() &&
+            PlanarReflectionRenderer.renderReflectionBuffer(
+                fullW = w,
+                fullH = h,
+                planeY = dominantWaterPlaneY,
+                world = world,
+                mobs = mobs,
+                camX = camX,
+                camY = camY,
+                camZ = camZ,
+                yaw = yaw,
+                pitch = pitch,
+                isDay = isDay,
+                isRaining = isRaining,
+                renderDistance = renderDistance,
+                cloudTime = cloudTime
+            )
+
         // 4. Depth-sort blocks + mobs together (Painter's algorithm)
         facePool.sortByDescending { it.depth }
 
@@ -421,7 +699,9 @@ object VoxelRenderer {
             reusedPath.close()
 
             val block = face.block
-            if (block == BlockType.RED_FLOWER || block == BlockType.TALL_GRASS) {
+            if (face.isInstancedProp) {
+                drawPath(path = reusedPath, color = face.color)
+            } else if (block == BlockType.RED_FLOWER || block == BlockType.TALL_GRASS) {
                 drawFaceDetails(face, reusedPath, cloudTime)
             } else if (block != null) {
                 val isEmissive = block == BlockType.TORCH_BLOCK ||
@@ -445,6 +725,10 @@ object VoxelRenderer {
                 val canTexture = finite && absArea > 8f && spanX < w * 3.5f && spanY < h * 3.5f
 
                 var drewTexture = false
+                val isReflectedWater = hasPlanarReflection &&
+                    block == BlockType.WATER &&
+                    face.faceKind == 0 &&
+                    abs(face.waterTopY - dominantWaterPlaneY) < 0.05f
                 if (canTexture) {
                     dstQuad[0] = face.x0
                     dstQuad[1] = face.y0
@@ -454,29 +738,39 @@ object VoxelRenderer {
                     dstQuad[5] = face.y2
                     dstQuad[6] = face.x3
                     dstQuad[7] = face.y3
+                    if (isReflectedWater) {
+                        // Schlick Fresnel grazing blend: stronger mirror at shallow angles, deeper blue looking straight down
+                        val graze = (1f - ((camY - dominantWaterPlaneY) / (face.depth.coerceAtLeast(1f)))).coerceIn(0f, 1f)
+                        val reflAlpha = (0.42f + graze * 0.40f) * (1f - face.fogAlpha * 0.45f)
+                        PlanarReflectionRenderer.drawReflectedQuad(
+                            nativeCanvas = nativeCanvas,
+                            fullW = w,
+                            fullH = h,
+                            x0 = face.x0, y0 = face.y0,
+                            x1 = face.x1, y1 = face.y1,
+                            x2 = face.x2, y2 = face.y2,
+                            x3 = face.x3, y3 = face.y3,
+                            depth = face.depth,
+                            fresnelFactor = reflAlpha,
+                            cloudTime = cloudTime
+                        )
+                    }
                     val src = if (face.faceKind == 1) SRC_SIDE else SRC_TOP
                     if (texMatrix.setPolyToPoly(src, 0, dstQuad, 0, 4)) {
-                        val bmp = when (block) {
-                            BlockType.REDSTONE_WIRE -> MinecraftTextures.getRedstoneWire(face.isPowered)
-                            BlockType.REDSTONE_LAMP -> MinecraftTextures.getRedstoneLamp(face.isPowered)
-                            BlockType.REDSTONE_ENGINE -> {
-                                val eb = MinecraftTextures.getRedstoneEngine(face.engineStage)
-                                when (face.faceKind) {
-                                    0 -> eb.top
-                                    2 -> eb.bottom
-                                    else -> eb.side
-                                }
-                            }
-                            else -> {
-                                val bmps = MinecraftTextures.get(block)
-                                when (face.faceKind) {
-                                    0 -> bmps.top
-                                    2 -> bmps.bottom
-                                    else -> bmps.side
-                                }
-                            }
+                        val bmp = MinecraftTextures.getPbr(
+                            block = block,
+                            cardinalFace = face.cardinalFace,
+                            faceKind = face.faceKind,
+                            isDay = isDay,
+                            isPowered = face.isPowered,
+                            engineStage = face.engineStage,
+                            variant = face.variant
+                        )
+                        pixelPaint.alpha = when {
+                            isReflectedWater -> 118
+                            block == BlockType.WATER -> 205
+                            else -> 255
                         }
-                        pixelPaint.alpha = if (block == BlockType.WATER) 205 else 255
                         nativeCanvas.drawBitmap(bmp, texMatrix, pixelPaint)
                         drewTexture = true
                     }
@@ -496,6 +790,61 @@ object VoxelRenderer {
                     if ((block == BlockType.WATER || block == BlockType.LAVA) && face.depth < 12f) {
                         drawFaceDetails(face, reusedPath, cloudTime)
                     }
+                    // Real-time view-dependent PBR specular gradient sheen & Fresnel grazing rim
+                    if (face.specAlpha > 0.02f && face.depth < 12.5f) {
+                        val fade = (1f - face.fogAlpha).coerceIn(0f, 1f)
+                        val peakAlpha = (face.specAlpha * 0.92f * fade).coerceIn(0f, 0.42f)
+                        val softAlpha = peakAlpha * 0.28f
+                        val gradStart = Offset(
+                            bilerp(face.x0, face.x1, face.x2, face.x3, 0.08f, 0.88f),
+                            bilerp(face.y0, face.y1, face.y2, face.y3, 0.08f, 0.88f)
+                        )
+                        val gradEnd = Offset(
+                            bilerp(face.x0, face.x1, face.x2, face.x3, 0.92f, 0.12f),
+                            bilerp(face.y0, face.y1, face.y2, face.y3, 0.92f, 0.12f)
+                        )
+                        drawPath(
+                            path = reusedPath,
+                            brush = Brush.linearGradient(
+                                0.0f to Color.Transparent,
+                                0.36f to face.specColor.copy(alpha = softAlpha),
+                                0.50f to face.specColor.copy(alpha = peakAlpha),
+                                0.64f to face.specColor.copy(alpha = softAlpha),
+                                1.0f to Color.Transparent,
+                                start = gradStart,
+                                end = gradEnd
+                            )
+                        )
+                    }
+                    if (face.fresnelAlpha > 0.03f && face.depth < 12.0f) {
+                        drawPath(
+                            path = reusedPath,
+                            color = face.specColor.copy(alpha = (face.fresnelAlpha * (1f - face.fogAlpha)).coerceIn(0f, 0.38f)),
+                            style = Stroke(width = 1.6f)
+                        )
+                    }
+                    // Register emissive HDR bloom sources (Glowstone, Lanterns, Lava, Lamps, Redstone, Engines, Furnace, Ores)
+                    if (block == BlockType.GLOWSTONE || block == BlockType.TORCH_BLOCK || block == BlockType.LAVA ||
+                        block == BlockType.REDSTONE_LAMP || block == BlockType.REDSTONE_BLOCK ||
+                        block == BlockType.REDSTONE_TORCH || block == BlockType.REDSTONE_WIRE ||
+                        block == BlockType.LEVER_ON || block == BlockType.REDSTONE_ENGINE ||
+                        block == BlockType.FURNACE || block == BlockType.DIAMOND_ORE ||
+                        block == BlockType.EMERALD_ORE || block == BlockType.REDSTONE_ORE
+                    ) {
+                        EmissiveBloomRenderer.addBlockGlow(
+                            block = block,
+                            faceX0 = face.x0, faceY0 = face.y0,
+                            faceX1 = face.x1, faceY1 = face.y1,
+                            faceX2 = face.x2, faceY2 = face.y2,
+                            faceX3 = face.x3, faceY3 = face.y3,
+                            spanX = spanX, spanY = spanY,
+                            depth = face.depth,
+                            isDay = isDay,
+                            isPowered = face.isPowered,
+                            engineStage = face.engineStage,
+                            time = cloudTime
+                        )
+                    }
                 } else {
                     drawPath(path = reusedPath, color = face.color)
                     if (face.depth < 14.5f) {
@@ -506,6 +855,12 @@ object VoxelRenderer {
                 drawPath(path = reusedPath, color = face.color)
                 if (face.mobFaceTag != 0) {
                     drawMobFaceFeatures(face, reusedPath)
+                    if (face.mobFaceTag == 8 && face.depth < 12f) {
+                        val ex = (face.x0 + face.x1 + face.x2 + face.x3) * 0.25f
+                        val ey = (face.y0 + face.y1 + face.y2 + face.y3) * 0.25f
+                        val er = (abs(face.x1 - face.x0) * 1.45f).coerceIn(14f, 64f)
+                        EmissiveBloomRenderer.addSource(ex, ey, er, EmissiveBloomRenderer.TINT_REDSTONE, if (isDay) 0.35f else 0.72f)
+                    }
                 }
             }
 
@@ -513,7 +868,7 @@ object VoxelRenderer {
                 drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.16f))
                 drawPath(path = reusedPath, color = Color.Black.copy(alpha = 0.80f), style = Stroke(width = 2.6f))
                 drawPath(path = reusedPath, color = Color.White.copy(alpha = 0.78f), style = Stroke(width = 1.2f))
-            } else if (block != null && face.depth < 8.5f && block != BlockType.WATER && block != BlockType.LEAVES && block != BlockType.BED) {
+            } else if (!face.isInstancedProp && block != null && face.depth < 8.5f && block != BlockType.WATER && block != BlockType.LEAVES && block != BlockType.BED) {
                 drawPath(
                     path = reusedPath,
                     color = lerp(face.color, Color.Black, 0.25f).copy(alpha = softEdgeAlpha * 1.4f),
@@ -561,6 +916,9 @@ object VoxelRenderer {
             }
         }
 
+        // 6b. Multi-pass Additive HDR Emissive Bloom composite over the rendered 3D scene
+        EmissiveBloomRenderer.renderComposite(nativeCanvas, w, h)
+
         // 7. Rain Weather Streaks
         if (isRaining && !isInWater) {
             val dropColor = Color(0x99A5D6FF)
@@ -588,6 +946,254 @@ object VoxelRenderer {
 
         // 9. Held block / tool / food viewmodel
         drawHeldItem(w, h, heldSlot, swingProgress, walkBob)
+    }
+
+    /**
+     * Projects a spinning, bobbing 3D dropped loot item (mini PBR cube or voxel food) into facePool.
+     */
+    private fun projectDroppedItem3D(
+        item: DroppedItem,
+        world: VoxelWorld,
+        isDay: Boolean,
+        fogColor: Color,
+        maxDist: Float,
+        camX: Float, camY: Float, camZ: Float,
+        fx: Float, fy: Float, fz: Float,
+        rx: Float, rz: Float,
+        ux: Float, uy: Float, uz: Float,
+        focal: Float, cx: Float, cy: Float, w: Float, h: Float,
+        sunLx: Float, sunLy: Float, sunLz: Float
+    ) {
+        val bob = 0.16f + sin(item.age * 3.8f + item.spinPhase) * 0.065f
+        val rotY = item.age * 2.15f + item.spinPhase
+        val cosR = cos(rotY)
+        val sinR = sin(rotY)
+
+        // Subtle contact shadow on ground block beneath the floating item
+        val bx = floor(item.x.toDouble()).toInt()
+        val bz = floor(item.z.toDouble()).toInt()
+        val checkY = floor((item.y - 0.05f).toDouble()).toInt()
+        val shadowFloorY = when {
+            world.getBlock(bx, checkY, bz).isSolid -> checkY + 1.015f
+            world.getBlock(bx, checkY - 1, bz).isSolid -> checkY + 0.015f
+            else -> Float.NaN
+        }
+        if (shadowFloorY.isFinite()) {
+            val shDist = (item.y + bob - shadowFloorY).coerceIn(0f, 1.8f)
+            val shRadius = (0.20f - shDist * 0.06f).coerceAtLeast(0.08f)
+            val shAlpha = ((0.34f - shDist * 0.16f)).coerceIn(0.06f, 0.34f)
+            val shCornersX = floatArrayOf(item.x - shRadius, item.x + shRadius, item.x + shRadius, item.x - shRadius)
+            val shCornersZ = floatArrayOf(item.z - shRadius, item.z - shRadius, item.z + shRadius, item.z + shRadius)
+            var dSum = 0f
+            var behind = false
+            for (v in 0..3) {
+                val wx = shCornersX[v] - camX
+                val wy = shadowFloorY - camY
+                val wz = shCornersZ[v] - camZ
+                val cz = wx * fx + wy * fy + wz * fz
+                if (cz < 0.16f) {
+                    behind = true
+                    break
+                }
+                val vx = wx * rx + wz * rz
+                val vy = wx * ux + wy * uy + wz * uz
+                val sc = focal / cz
+                instSx[v] = cx + vx * sc
+                instSy[v] = cy - vy * sc
+                dSum += cz
+            }
+            if (!behind) {
+                facePool.add(
+                    ProjectedFace(
+                        x0 = instSx[0], y0 = instSy[0],
+                        x1 = instSx[1], y1 = instSy[1],
+                        x2 = instSx[2], y2 = instSy[2],
+                        x3 = instSx[3], y3 = instSy[3],
+                        depth = dSum * 0.25f + 0.04f,
+                        color = Color.Black.copy(alpha = shAlpha),
+                        accent = Color.Transparent,
+                        block = null,
+                        faceKind = 0,
+                        isTargeted = false,
+                        isInstancedProp = true
+                    )
+                )
+            }
+        }
+
+        fun emitMiniBox(
+            centerX: Float, centerY: Float, centerZ: Float,
+            halfX: Float, halfY: Float, halfZ: Float,
+            block: BlockType?,
+            solidTop: Color = Color.White,
+            solidSide: Color = Color.White,
+            solidBottom: Color = Color.White
+        ) {
+            val sx = FloatArray(4)
+            val sy = FloatArray(4)
+            for (f in 0..5) {
+                val n = FACE_NORMALS[f]
+                val rnx = n[0] * cosR + n[2] * sinR
+                val rny = n[1].toFloat()
+                val rnz = -n[0] * sinR + n[2] * cosR
+                val fcx = centerX + rnx * (if (n[0] != 0) halfX else halfZ) - camX
+                val fcy = centerY + rny * halfY - camY
+                val fcz = centerZ + rnz * (if (n[0] != 0) halfX else halfZ) - camZ
+                if (fcx * rnx + fcy * rny + fcz * rnz >= 0f) continue
+
+                val verts = FACE_VERTS[f]
+                var dSum = 0f
+                var behind = false
+                for (v in 0..3) {
+                    val lx = (verts[v * 3] - 0.5f) * 2f * halfX
+                    val ly = (verts[v * 3 + 1] - 0.5f) * 2f * halfY
+                    val lz = (verts[v * 3 + 2] - 0.5f) * 2f * halfZ
+                    val wx = centerX + (lx * cosR + lz * sinR) - camX
+                    val wy = centerY + ly - camY
+                    val wz = centerZ + (-lx * sinR + lz * cosR) - camZ
+                    val cz = wx * fx + wy * fy + wz * fz
+                    if (cz < 0.16f) {
+                        behind = true
+                        break
+                    }
+                    val vx = wx * rx + wz * rz
+                    val vy = wx * ux + wy * uy + wz * uz
+                    val sc = focal / cz
+                    sx[v] = cx + vx * sc
+                    sy[v] = cy - vy * sc
+                    dSum += cz
+                }
+                if (behind) continue
+
+                val minSx = minOf(sx[0], sx[1], sx[2], sx[3])
+                val maxSx = maxOf(sx[0], sx[1], sx[2], sx[3])
+                val minSy = minOf(sy[0], sy[1], sy[2], sy[3])
+                val maxSy = maxOf(sy[0], sy[1], sy[2], sy[3])
+                if (maxSx < -20f || minSx > w + 20f || maxSy < -20f || minSy > h + 20f) continue
+
+                val avgDepth = dSum * 0.25f
+                val ndotl = (rnx * sunLx + rny * sunLy + rnz * sunLz).coerceIn(0f, 1f)
+                val shade = (if (isDay) 0.68f else 0.42f) + ndotl * (if (isDay) 0.36f else 0.22f)
+                val fogT = ((avgDepth - (maxDist * 0.55f)) / (maxDist * 0.45f)).coerceIn(0f, 0.72f)
+
+                if (block != null) {
+                    val baseCol = when (f) {
+                        0 -> block.topColor
+                        1 -> block.bottomColor
+                        else -> block.sideColor
+                    }
+                    val shaded = shadeColor(baseCol, shade)
+                    val isLitBlock = block == BlockType.TORCH_BLOCK || block == BlockType.GLOWSTONE ||
+                        block == BlockType.REDSTONE_BLOCK || block == BlockType.REDSTONE_TORCH
+                    val finalCol = if (isLitBlock) baseCol else lerp(shaded, fogColor, fogT)
+                    facePool.add(
+                        ProjectedFace(
+                            x0 = sx[0], y0 = sy[0],
+                            x1 = sx[1], y1 = sy[1],
+                            x2 = sx[2], y2 = sy[2],
+                            x3 = sx[3], y3 = sy[3],
+                            depth = avgDepth - 0.02f,
+                            color = finalCol,
+                            accent = finalCol,
+                            block = block,
+                            faceKind = when (f) { 0 -> 0; 1 -> 2; else -> 1 },
+                            isTargeted = false,
+                            shadeFactor = shade.coerceIn(0.32f, 1.08f),
+                            fogAlpha = fogT,
+                            fogColor = fogColor,
+                            isPowered = block == BlockType.REDSTONE_WIRE || block == BlockType.REDSTONE_LAMP,
+                            cardinalFace = f,
+                            variant = item.id and 3
+                        )
+                    )
+                } else {
+                    val baseCol = when (f) {
+                        0 -> solidTop
+                        1 -> solidBottom
+                        else -> solidSide
+                    }
+                    val finalCol = lerp(shadeColor(baseCol, shade), fogColor, fogT)
+                    facePool.add(
+                        ProjectedFace(
+                            x0 = sx[0], y0 = sy[0],
+                            x1 = sx[1], y1 = sy[1],
+                            x2 = sx[2], y2 = sy[2],
+                            x3 = sx[3], y3 = sy[3],
+                            depth = avgDepth - 0.02f,
+                            color = finalCol,
+                            accent = finalCol,
+                            block = null,
+                            faceKind = if (f == 0) 0 else 1,
+                            isTargeted = false,
+                            isInstancedProp = true
+                        )
+                    )
+                }
+            }
+        }
+
+        val cyItem = item.y + bob
+        val blockType = item.blockType
+        val foodType = item.foodType
+        when {
+            blockType != null -> {
+                val halfY = when (blockType) {
+                    BlockType.REDSTONE_WIRE -> 0.055f
+                    BlockType.BED -> 0.11f
+                    else -> 0.165f
+                }
+                emitMiniBox(item.x, cyItem, item.z, 0.165f, halfY, 0.165f, block = blockType)
+                if (item.count > 1) {
+                    val ox = 0.09f * cosR
+                    val oz = -0.09f * sinR
+                    emitMiniBox(item.x + ox, cyItem + 0.07f, item.z + oz, 0.125f, halfY * 0.78f, 0.125f, block = blockType)
+                }
+            }
+            foodType == FoodType.APPLE -> {
+                emitMiniBox(
+                    item.x, cyItem, item.z, 0.14f, 0.14f, 0.13f, block = null,
+                    solidTop = Color(0xFFE53935), solidSide = Color(0xFFC62828), solidBottom = Color(0xFF9E1E1E)
+                )
+                emitMiniBox(
+                    item.x, cyItem + 0.165f, item.z, 0.03f, 0.045f, 0.03f, block = null,
+                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E)
+                )
+                emitMiniBox(
+                    item.x + 0.06f * cosR, cyItem + 0.175f, item.z - 0.06f * sinR, 0.055f, 0.025f, 0.035f, block = null,
+                    solidTop = Color(0xFF55B83B), solidSide = Color(0xFF3E9427), solidBottom = Color(0xFF2D6E1C)
+                )
+            }
+            foodType == FoodType.GOLDEN_APPLE -> {
+                emitMiniBox(
+                    item.x, cyItem, item.z, 0.145f, 0.145f, 0.135f, block = null,
+                    solidTop = Color(0xFFFFEA61), solidSide = Color(0xFFF5B822), solidBottom = Color(0xFFC98A0E)
+                )
+                emitMiniBox(
+                    item.x, cyItem + 0.17f, item.z, 0.03f, 0.045f, 0.03f, block = null,
+                    solidTop = Color(0xFF6D4C2F), solidSide = Color(0xFF5D4037), solidBottom = Color(0xFF4E342E)
+                )
+                val wx = item.x - camX
+                val wy = cyItem - camY
+                val wz = item.z - camZ
+                val cz = wx * fx + wy * fy + wz * fz
+                if (cz > 0.25f) {
+                    val sc = focal / cz
+                    EmissiveBloomRenderer.addSource(
+                        cx + (wx * rx + wz * rz) * sc,
+                        cy - (wx * ux + wy * uy + wz * uz) * sc,
+                        (0.45f * sc).coerceIn(14f, 64f),
+                        EmissiveBloomRenderer.TINT_GLOWSTONE,
+                        0.45f
+                    )
+                }
+            }
+            foodType == FoodType.COOKED_BEEF -> {
+                emitMiniBox(
+                    item.x, cyItem, item.z, 0.18f, 0.075f, 0.125f, block = null,
+                    solidTop = Color(0xFF8D4F2F), solidSide = Color(0xFF6E3B20), solidBottom = Color(0xFF572C16)
+                )
+            }
+        }
     }
 
     /**
@@ -923,6 +1529,13 @@ object VoxelRenderer {
                 topLeft = Offset(sunX + sunSize * 0.15f, sunY + sunSize * 0.15f),
                 size = Size(sunSize * 0.7f, sunSize * 0.7f)
             )
+            EmissiveBloomRenderer.addSource(
+                sunX + sunSize * 0.5f,
+                sunY + sunSize * 0.5f,
+                sunSize * 2.4f,
+                EmissiveBloomRenderer.TINT_SUN,
+                0.50f
+            )
         } else {
             for (i in 0..28) {
                 val sx = ((i * 97f + yaw * 140f) % w + w) % w
@@ -937,6 +1550,13 @@ object VoxelRenderer {
                 color = Color(0xFFE3EDFF),
                 topLeft = Offset(sunX, sunY),
                 size = Size(sunSize * 0.85f, sunSize * 0.85f)
+            )
+            EmissiveBloomRenderer.addSource(
+                sunX + sunSize * 0.42f,
+                sunY + sunSize * 0.42f,
+                sunSize * 2.2f,
+                EmissiveBloomRenderer.TINT_MOON,
+                0.42f
             )
         }
 
@@ -1243,8 +1863,12 @@ object VoxelRenderer {
                     drawRect(Color(0xFF69CA48), Offset(baseX + s * 0.42f, baseY + s * 0.16f), Size(s * 0.14f, s * 0.72f))
                     drawRect(Color(0xFF479D2D), Offset(baseX + s * 0.64f, baseY + s * 0.38f), Size(s * 0.12f, s * 0.50f))
                 } else {
-                    val bmps = MinecraftTextures.get(b)
+                    val topBmp = MinecraftTextures.getPbr(b, 0, 0, isDay = true, isPowered = false, engineStage = 0, variant = 0)
+                    val leftBmp = MinecraftTextures.getPbr(b, 3, 1, isDay = true, isPowered = false, engineStage = 0, variant = 0)
+                    val rightBmp = MinecraftTextures.getPbr(b, 4, 1, isDay = true, isPowered = false, engineStage = 0, variant = 0)
+                    val specInfo = MinecraftTextures.getSpecularity(b, false)
                     val nc = drawContext.canvas.nativeCanvas
+                    EmissiveBloomRenderer.drawHeldGlow(nc, b, baseX + s * 0.45f, baseY + s * 0.46f, s * 1.05f)
                     pixelPaint.alpha = if (b == BlockType.WATER) 210 else 255
 
                     val topPts = floatArrayOf(
@@ -1280,25 +1904,42 @@ object VoxelRenderer {
                     }
 
                     if (texMatrix.setPolyToPoly(SRC_TOP, 0, topPts, 0, 4)) {
-                        nc.drawBitmap(bmps.top, texMatrix, pixelPaint)
+                        nc.drawBitmap(topBmp, texMatrix, pixelPaint)
+                        if (specInfo.isGlossyOrMetallic) {
+                            drawPath(
+                                top,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        specInfo.specularColor.copy(alpha = 0.28f),
+                                        Color.Transparent
+                                    ),
+                                    start = Offset(topPts[0], topPts[1]),
+                                    end = Offset(topPts[4], topPts[5])
+                                )
+                            )
+                        }
                     } else {
                         drawPath(top, color = b.topColor)
                     }
                     if (texMatrix.setPolyToPoly(SRC_TOP, 0, leftPts, 0, 4)) {
-                        nc.drawBitmap(bmps.side, texMatrix, pixelPaint)
-                        drawPath(left, color = Color.Black.copy(alpha = 0.14f))
+                        nc.drawBitmap(leftBmp, texMatrix, pixelPaint)
+                        drawPath(left, color = Color.Black.copy(alpha = 0.12f))
+                        if (specInfo.isGlossyOrMetallic) {
+                            drawPath(left, color = specInfo.specularColor.copy(alpha = 0.10f))
+                        }
                     } else {
                         drawPath(left, color = b.sideColor)
                     }
                     if (texMatrix.setPolyToPoly(SRC_TOP, 0, rightPts, 0, 4)) {
-                        nc.drawBitmap(bmps.side, texMatrix, pixelPaint)
-                        drawPath(right, color = Color.Black.copy(alpha = 0.30f))
+                        nc.drawBitmap(rightBmp, texMatrix, pixelPaint)
+                        drawPath(right, color = Color.Black.copy(alpha = 0.28f))
                     } else {
                         drawPath(right, color = shadeColor(b.sideColor, 0.72f))
                     }
-                    drawPath(top, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
-                    drawPath(left, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
-                    drawPath(right, color = Color.Black.copy(alpha = 0.28f), style = Stroke(1.8f))
+                    drawPath(top, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.6f))
+                    drawPath(left, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.6f))
+                    drawPath(right, color = Color.Black.copy(alpha = 0.26f), style = Stroke(1.6f))
                 }
             }
             is HotbarSlot.Tool -> {
@@ -1333,6 +1974,14 @@ object VoxelRenderer {
                 }
                 drawRect(color = color, topLeft = Offset(fx0, fy0), size = Size(s * 0.48f, s * 0.42f))
                 drawRect(color = Color(0xFFF3D5B5), topLeft = Offset(fx0 + s * 0.08f, fy0 + s * 0.08f), size = Size(s * 0.14f, s * 0.14f))
+            }
+            HotbarSlot.Empty -> {
+                // First-person Steve empty hand
+                val handX = baseX + s * 0.25f
+                val handY = baseY + s * 0.26f
+                drawRect(color = Color(0xFFB58969), topLeft = Offset(handX, handY), size = Size(s * 0.42f, s * 0.68f))
+                drawRect(color = Color(0xFF966C4E), topLeft = Offset(handX + s * 0.28f, handY), size = Size(s * 0.14f, s * 0.68f))
+                drawRect(color = Color(0xFF289094), topLeft = Offset(handX, handY + s * 0.48f), size = Size(s * 0.42f, s * 0.20f))
             }
             HotbarSlot.InventoryMore -> Unit
         }
